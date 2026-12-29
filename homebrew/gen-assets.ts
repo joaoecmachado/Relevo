@@ -325,51 +325,8 @@ const T_COBBLE = add({
 });
 const T_WALL = add({ name: 'WALL', tile: tileFrom(wall(20, false)), bank: 0, h: 16, m: 'stone' });
 const T_WALL_MOSS = add({ name: 'WALL_MOSS', tile: tileFrom(wall(21, true)), bank: 0, h: 16, m: 'stone' });
-const T_ROCK = add({
-  name: 'ROCK',
-  tile: tileFrom((x, y) => {
-    const d = dist(x, y, 4, 4.2);
-    if (d > 3.3) return grass(5)(x, y);
-    if (d > 2.4) return 7;
-    return x < 4 && y < 4 ? 9 : 8;
-  }),
-  bank: 0,
-  h: 5,
-  m: 'stone',
-});
 const planksV = (x: number) => (x % 4 === 0 ? 10 : x % 4 === 1 ? 12 : 11);
 const T_BRIDGE = add({ name: 'BRIDGE', tile: tileFrom((x) => planksV(x)), bank: 0, h: 1, m: 'wood' });
-const T_RAIL = add({
-  name: 'RAIL',
-  tile: tileFrom((x, y) => (y >= 2 && y <= 5 ? (y === 2 ? 12 : y === 5 ? 15 : 10) : planksV(x))),
-  bank: 0,
-  h: 5,
-  m: 'wood',
-});
-const T_FENCE_H = add({
-  name: 'FENCE_H',
-  tile: tileFrom((x, y) => {
-    if ((x === 1 || x === 6) && y >= 1 && y <= 6) return 10;
-    if (y === 2) return 12;
-    if (y === 3) return 11;
-    return grass(6)(x, y);
-  }),
-  bank: 0,
-  h: 6,
-  m: 'wood',
-});
-const T_FENCE_V = add({
-  name: 'FENCE_V',
-  tile: tileFrom((x, y) => {
-    if ((y === 1 || y === 6) && x >= 1 && x <= 6) return 10;
-    if (x === 3) return 12;
-    if (x === 4) return 11;
-    return grass(7)(x, y);
-  }),
-  bank: 0,
-  h: 6,
-  m: 'wood',
-});
 const T_WOOD_FLOOR = add({
   name: 'WOOD_FLOOR',
   tile: tileFrom((_x, y) => (y % 4 === 0 ? 10 : y % 4 === 1 ? 12 : 11)),
@@ -407,26 +364,75 @@ const T_STAIRS = add({
 });
 const T_ROOF_LOW = add({ name: 'ROOF_LOW', tile: tileFrom(roof(false)), bank: 2, h: 22, m: 'wood' });
 const T_ROOF_HIGH = add({ name: 'ROOF_HIGH', tile: tileFrom(roof(true)), bank: 2, h: 28, m: 'wood' });
-const trunk = (cx: number) => (x: number, y: number) => {
-  const d = dist(x, y, cx, 4);
-  if (d > 3.2) return grass(8)(x, y);
-  return d > 2.2 ? 10 : 11;
-};
-const T_TRUNK_L = add({ name: 'TRUNK_L', tile: tileFrom(trunk(8)), bank: 0, h: 9, m: 'wood' });
-const T_TRUNK_R = add({ name: 'TRUNK_R', tile: tileFrom(trunk(0)), bank: 0, h: 9, m: 'wood' });
 const T_CANOPY_TL = add({ name: 'CANOPY_TL', tile: canopyQuadrant(0, 0), bank: 0, h: 26, b: 12, m: 'grass' });
 const T_CANOPY_TR = add({ name: 'CANOPY_TR', tile: canopyQuadrant(1, 0), bank: 0, h: 26, b: 12, m: 'grass' });
 const T_CANOPY_BL = add({ name: 'CANOPY_BL', tile: canopyQuadrant(0, 1), bank: 0, h: 26, b: 12, m: 'grass' });
 const T_CANOPY_BR = add({ name: 'CANOPY_BR', tile: canopyQuadrant(1, 1), bank: 0, h: 26, b: 12, m: 'grass' });
+// Camada do meio: objetos recortados (fundo transparente). No 2D ficam por
+// cima do chão; no 3D ganham volume pelo contorno do desenho.
+const T_ROCK = add({
+  name: 'ROCK',
+  tile: tileFrom((x, y) => {
+    const d = dist(x, y, 4, 4.2);
+    if (d > 3.3) return 0;
+    if (d > 2.4) return 7;
+    return x < 4 && y < 4 ? 9 : 8;
+  }),
+  bank: 0,
+  h: 5,
+  m: 'stone',
+});
+const T_RAIL = add({
+  name: 'RAIL',
+  tile: tileFrom((_x, y) => (y >= 2 && y <= 5 ? (y === 2 ? 12 : y === 5 ? 15 : 10) : 0)),
+  bank: 0,
+  h: 5,
+  m: 'wood',
+});
+const T_FENCE_H = add({
+  name: 'FENCE_H',
+  tile: tileFrom((x, y) => {
+    if ((x === 1 || x === 6) && y >= 1 && y <= 6) return 10;
+    if (y === 2) return 12;
+    if (y === 3) return 11;
+    return 0;
+  }),
+  bank: 0,
+  h: 7,
+  m: 'wood',
+});
+const T_FENCE_V = add({
+  name: 'FENCE_V',
+  tile: tileFrom((x, y) => {
+    if ((y === 1 || y === 6) && x >= 1 && x <= 6) return 10;
+    if (x === 3) return 12;
+    if (x === 4) return 11;
+    return 0;
+  }),
+  bank: 0,
+  h: 7,
+  m: 'wood',
+});
+// tronco: um círculo ao centro do bloco 2x2 da árvore, repartido por quatro tiles
+const trunkQuadrant = (qx: number, qy: number) =>
+  tileFrom((x, y) => {
+    const d = dist(qx * 8 + x, qy * 8 + y, 8, 8);
+    if (d > 3.3) return 0;
+    return d > 2.3 ? 10 : 11;
+  });
+const T_TRUNK_TL = add({ name: 'TRUNK_TL', tile: trunkQuadrant(0, 0), bank: 0, h: 13, m: 'wood' });
+const T_TRUNK_TR = add({ name: 'TRUNK_TR', tile: trunkQuadrant(1, 0), bank: 0, h: 13, m: 'wood' });
+const T_TRUNK_BL = add({ name: 'TRUNK_BL', tile: trunkQuadrant(0, 1), bank: 0, h: 13, m: 'wood' });
+const T_TRUNK_BR = add({ name: 'TRUNK_BR', tile: trunkQuadrant(1, 1), bank: 0, h: 13, m: 'wood' });
 const T_SIGN = add({
   name: 'SIGN',
   tile: tileFrom((x, y) => {
     if (x >= 1 && x <= 6 && y >= 1 && y <= 4) return x === 1 || x === 6 || y === 1 || y === 4 ? 10 : 12;
     if ((x === 3 || x === 4) && y >= 5) return 10;
-    return grass(9)(x, y);
+    return 0;
   }),
   bank: 0,
-  h: 8,
+  h: 9,
   m: 'wood',
 });
 const T_SLAB = add({
@@ -729,6 +735,7 @@ OBJ.push(...cutTiles(cursor, 8, 8));
 const MW = 64;
 const MH = 64;
 const ground = new Uint16Array(MW * MH);
+const mid = new Uint16Array(MW * MH);
 const over = new Uint16Array(MW * MH);
 const solid = new Uint8Array(MW * MH);
 const reserved = new Uint8Array(MW * MH);
@@ -794,8 +801,10 @@ for (let x = 2; x <= 61; x++) {
   setPath(x, 30);
   setPath(x, 31);
   if (crossing) {
+    // tabuleiro mais largo do que o caminho, com um corrimão de cada lado
     for (const ry of [29, 32]) {
-      ground[at(x, ry)] = T_RAIL;
+      ground[at(x, ry)] = T_BRIDGE;
+      mid[at(x, ry)] = T_RAIL;
       solid[at(x, ry)] = 1;
       reserved[at(x, ry)] = 1;
     }
@@ -822,14 +831,13 @@ for (let y = 19; y <= 24; y++) {
     const edgeX = x === 16 || x === 21;
     const edgeY = y === 19 || y === 24;
     reserved[at(x, y)] = 1;
+    ground[at(x, y)] = rng() < 0.7 ? T_FLOWERS : T_GRASS_C;
     if (edgeY && !(y === 24 && (x === 18 || x === 19))) {
-      ground[at(x, y)] = T_FENCE_H;
+      mid[at(x, y)] = T_FENCE_H;
       solid[at(x, y)] = 1;
     } else if (edgeX) {
-      ground[at(x, y)] = T_FENCE_V;
+      mid[at(x, y)] = T_FENCE_V;
       solid[at(x, y)] = 1;
-    } else {
-      ground[at(x, y)] = rng() < 0.7 ? T_FLOWERS : T_GRASS_C;
     }
   }
 }
@@ -911,7 +919,7 @@ for (const g of GEMS) reserveAround(g.x, g.y, 1);
 for (const g of GEMS) {
   if (isWater(g.x, g.y) || solid[at(g.x, g.y)]) throw new Error(`gema em sítio sólido: ${g.x},${g.y}`);
 }
-ground[at(SIGN.x, SIGN.y)] = T_SIGN;
+mid[at(SIGN.x, SIGN.y)] = T_SIGN;
 solid[at(SIGN.x, SIGN.y)] = 1;
 reserved[at(SIGN.x, SIGN.y)] = 1;
 solid[at(NPC.x, NPC.y)] = 1;
@@ -940,8 +948,10 @@ for (let tries = 0; tries < 1400 && trees < 85; tries++) {
   over[at(x + 1, y)] = T_CANOPY_TR;
   over[at(x, y + 1)] = T_CANOPY_BL;
   over[at(x + 1, y + 1)] = T_CANOPY_BR;
-  ground[at(x, y + 1)] = T_TRUNK_L;
-  ground[at(x + 1, y + 1)] = T_TRUNK_R;
+  mid[at(x, y)] = T_TRUNK_TL;
+  mid[at(x + 1, y)] = T_TRUNK_TR;
+  mid[at(x, y + 1)] = T_TRUNK_BL;
+  mid[at(x + 1, y + 1)] = T_TRUNK_BR;
   solid[at(x, y + 1)] = solid[at(x + 1, y + 1)] = 1;
   for (let dy = 0; dy <= 1; dy++) for (let dx = 0; dx <= 1; dx++) reserved[at(x + dx, y + dy)] = 1;
   trees++;
@@ -951,8 +961,8 @@ let rocks = 0;
 for (let tries = 0; tries < 600 && rocks < 34; tries++) {
   const x = 1 + Math.floor(rng() * (MW - 2));
   const y = 1 + Math.floor(rng() * (MH - 2));
-  if (!freeGrass(x, y) || over[at(x, y)] !== 0) continue;
-  ground[at(x, y)] = T_ROCK;
+  if (!freeGrass(x, y) || over[at(x, y)] !== 0 || mid[at(x, y)] !== 0) continue;
+  mid[at(x, y)] = T_ROCK;
   solid[at(x, y)] = 1;
   reserved[at(x, y)] = 1;
   rocks++;
@@ -982,6 +992,7 @@ for (let tries = 0; tries < 600 && rocks < 34; tries++) {
 
 const entry = (id: number) => id | (WT[id]!.bank << 12);
 const mapGround = Array.from(ground, entry);
+const mapMid = Array.from(mid, entry);
 const mapOver = Array.from(over, entry);
 const collision = new Uint8Array((MW * MH) / 8);
 for (let i = 0; i < MW * MH; i++) if (solid[i]) collision[i >> 3]! |= 1 << (i & 7);
@@ -1015,6 +1026,7 @@ h += cArray('u32', 'WATER_FRAMES', [0, 1, 2, 3].flatMap((f) => [T_WATER_A, T_WAT
 h += cArray('u32', 'TILES_FONT', FONT.flatMap((t) => words(pack4(t))).map(hex32));
 h += cArray('u32', 'TILES_OBJ', OBJ.flatMap((t) => words(pack4(t))).map(hex32));
 h += cArray('u16', 'MAP_GROUND', mapGround.map(hex16), 16);
+h += cArray('u16', 'MAP_MID', mapMid.map(hex16), 16);
 h += cArray('u16', 'MAP_OVER', mapOver.map(hex16), 16);
 h += cArray('u8', 'COLLISION', Array.from(collision, hex8), 16);
 h += cArray('s16', 'SIN_LUT', Array.from({ length: 256 }, (_, i) => Math.round(Math.sin((i / 256) * Math.PI * 2) * 256)), 16);
@@ -1067,13 +1079,13 @@ writeFileSync(join(outDir, 'profile-body.json'), JSON.stringify({ tiles }, null,
   const rgba = new Uint8Array(w * hh * 4);
   for (let ty = 0; ty < MH; ty++) {
     for (let tx = 0; tx < MW; tx++) {
-      for (const layer of [ground, over]) {
+      for (const layer of [ground, mid, over]) {
         const id = layer[at(tx, ty)]!;
         const t = WT[id]!;
         for (let y = 0; y < 8; y++) {
           for (let x = 0; x < 8; x++) {
             const idx = t.tile[y * 8 + x]!;
-            if (idx === 0 && layer === over) continue;
+            if (idx === 0 && layer !== ground) continue;
             const [r, g, b] = rgb15to24(PAL_BG[(idx === 0 ? 0 : t.bank * 16) + idx]!);
             rgba.set([r, g, b, 255], ((ty * 8 + y) * w + tx * 8 + x) * 4);
           }

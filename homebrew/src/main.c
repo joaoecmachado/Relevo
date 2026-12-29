@@ -6,6 +6,7 @@
  *
  * O que o jogo usa de propósito, para o renderizador ter o que reconstruir:
  *   BG2 (prioridade 3)  chão: relva, água animada, pedra, madeira, relevo
+ *   BG3 (prioridade 2)  objetos recortados: troncos, pedras, cercas, corrimões
  *   BG1 (prioridade 1)  copas das árvores, por cima dos sprites
  *   BG0 (prioridade 0)  texto e menus
  *   OBJ (prioridade 2)  jogador, personagem, gemas com rotação, borboletas
@@ -21,6 +22,7 @@ enum { DIR_DOWN, DIR_UP, DIR_LEFT, DIR_RIGHT };
 
 #define WORLD_PX (MAP_W * 8)
 #define SB_HUD 28
+#define SB_MID 16
 #define SB_OVER 20
 #define SB_GROUND 24
 #define SB_TITLE 29
@@ -166,6 +168,7 @@ static void video_load(void) {
 			int block = (x >> 5) + ((y >> 5) << 1);
 			int cell = (x & 31) + ((y & 31) << 5);
 			SCREENBLOCK(SB_GROUND + block)[cell] = MAP_GROUND[y * MAP_W + x];
+			SCREENBLOCK(SB_MID + block)[cell] = MAP_MID[y * MAP_W + x];
 			SCREENBLOCK(SB_OVER + block)[cell] = MAP_OVER[y * MAP_W + x];
 		}
 	}
@@ -378,6 +381,7 @@ static void enter_title(void) {
 	hud_text(6, 18, TXT_HINT);
 	REG_BLDCNT = 0;
 	REG_BLDY = 0;
+	REG_BG3CNT = BGCNT(3, 0, SB_TITLE, 0);
 	REG_DISPCNT = DCNT_MODE0 | DCNT_OBJ_1D | DCNT_BG0 | DCNT_BG3;
 }
 
@@ -408,7 +412,10 @@ static void enter_play(int from_save) {
 	REG_BG1VOFS = cam_y;
 	REG_BG2HOFS = cam_x;
 	REG_BG2VOFS = cam_y;
-	REG_DISPCNT = DCNT_MODE0 | DCNT_OBJ_1D | DCNT_BG0 | DCNT_BG1 | DCNT_BG2 | DCNT_OBJ;
+	REG_BG3HOFS = cam_x;
+	REG_BG3VOFS = cam_y;
+	REG_BG3CNT = BGCNT(2, 0, SB_MID, 3);
+	REG_DISPCNT = DCNT_MODE0 | DCNT_OBJ_1D | DCNT_BG0 | DCNT_BG1 | DCNT_BG2 | DCNT_BG3 | DCNT_OBJ;
 }
 
 static void m3_text(int x, int y, const u8* s, u16 color, int scale) {
@@ -648,6 +655,8 @@ int main(void) {
 			REG_BG1VOFS = cam_y;
 			REG_BG2HOFS = cam_x;
 			REG_BG2VOFS = cam_y;
+			REG_BG3HOFS = cam_x;
+			REG_BG3VOFS = cam_y;
 		}
 
 		keys_prev = keys;

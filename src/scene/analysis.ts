@@ -291,13 +291,16 @@ export function groundHeightAt(frame: FrameDecoder, analysis: SceneAnalysis, x: 
   let found = false;
   const px = Math.min(SCREEN_W - 1, Math.max(0, Math.floor(x)));
   const py = Math.min(SCREEN_H - 1, Math.max(0, Math.floor(y)));
-  for (const i of analysis.worldOrder) {
+  for (let k = 0; k < analysis.worldOrder.length; k++) {
+    const i = analysis.worldOrder[k]!;
     const grid = frame.grids[i]!;
-    const cx = (px + grid.offX) >> 3;
-    const cy = (py + grid.offY) >> 3;
-    const o = (cy * GRID_W + cx) * CELL_FIELDS;
+    const sx = px + grid.offX;
+    const sy = py + grid.offY;
+    const o = ((sy >> 3) * GRID_W + (sx >> 3)) * CELL_FIELDS;
     const cells = analysis.cells[i]!;
     if (!cells[o + CELL_PRESENT] || cells[o + CELL_BASE]! > 0) continue;
+    // nas camadas por cima do chão só conta o que está mesmo desenhado nesse ponto
+    if (k > 0 && grid.color[sy * TEX_W + sx] === 0) continue;
     const top = cells[o + CELL_TOP]!;
     if (!found || top > height) {
       height = top;
