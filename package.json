@@ -1,0 +1,32 @@
+{
+  "name": "relevo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Relevo — emulador para o browser que mostra jogos 2D de tiles como dioramas 3D iluminados.",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "homebrew": "tsx homebrew/gen-assets.ts && bash homebrew/build.sh",
+    "check:assets": "tsx scripts/check-no-third-party.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^6.0.1",
+    "coi-serviceworker": "^0.1.7",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

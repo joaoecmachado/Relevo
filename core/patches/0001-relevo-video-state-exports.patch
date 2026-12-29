@@ -1,0 +1,348 @@
+--- a/src/platform/wasm/CMakeLists.txt
++++ b/src/platform/wasm/CMakeLists.txt
+@@ -10,10 +10,8 @@
+ 	-s EXPORT_NAME=${CMAKE_PROJECT_NAME} \
+ 	-s MIN_WEBGL_VERSION=2 \
+ 	-s MAX_WEBGL_VERSION=2 \
+-	-gsource-map \
+-	--flto \
+-	--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/pre.js \
+-	--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/shaders@/shaders")
++	-s EXPORTED_FUNCTIONS=[\"_main\",\"_malloc\",\"_free\"] \
++	--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/pre.js")
+ 
+ # Clean .DS_Store files before building (prevents them from being baked into WASM bundle)
+ add_custom_target(clean_ds_store ALL
+@@ -29,7 +27,7 @@
+ target_link_libraries(${BINARY_NAME}.js ${BINARY_NAME} ${OS_LIB})
+ if(WASM_THREADS)
+ 	target_compile_options(${BINARY_NAME}.js PRIVATE -pthread)
+-	set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pthread -sPTHREAD_POOL_SIZE=5")
++	set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pthread -sPTHREAD_POOL_SIZE=2")
+ endif()
+ 
+ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/mgba.d.ts ${CMAKE_CURRENT_BINARY_DIR}/${BINARY_NAME}.d.ts)
+--- a/src/platform/wasm/main.c
++++ b/src/platform/wasm/main.c
+@@ -21,6 +21,11 @@
+ #include "draw-fps.h"
+ #include "platform/sdl/sdl-audio.h"
+ 
++// Relevo: read-only video state exports
++#include <mgba/internal/gba/gba.h>
++#include <stdatomic.h>
++#include <stddef.h>
++
+ #include <SDL2/SDL.h>
+ #include <SDL2/SDL_keyboard.h>
+ #include <emscripten.h>
+@@ -206,6 +211,9 @@
+ 
+ static CallbackStorage callbackStorage;
+ 
++// Relevo: installed on every core so the video state is captured when a frame ends
++static void relevoInstallCallbacks(struct mCore* core);
++
+ // Macro to create wrapper functions, necessary as some core callbacks want to access
+ // things like the file system on the CPU thread, which can only be done on the main thread.
+ #ifndef DISABLE_THREADING
+@@ -743,6 +751,7 @@
+ 	renderer->core->setAudioBufferSize(renderer->core, renderer->audio.samples);
+ 
+ 	renderer->core->reset(renderer->core);
++	relevoInstallCallbacks(renderer->core);
+ 
+ 	unsigned w, h;
+ 	renderer->core->currentVideoSize(renderer->core, &w, &h);
+@@ -1057,6 +1066,7 @@
+ 			mCoreThreadAddCoreCallbacks(renderer->thread);
+ #endif
+ 
++		relevoInstallCallbacks(renderer->core);
+ 		renderer->core->addCoreCallbacks(renderer->core, &callbacks);
+ 	}
+ }
+@@ -1216,6 +1226,262 @@
+ }
+ 
+ /*
++ * Relevo additions
++ *
++ * Read-only access to the video hardware state as it stood when a frame
++ * finished (VRAM, OAM, palette RAM and the I/O registers the video renderer
++ * was given), an in-memory save state, direct savedata access and frame
++ * stepping. None of this changes what the emulated game does: the capture
++ * only copies memory, on the thread that just finished the frame.
++ */
++
++#define RELEVO_IO_WORDS 0x80
++
++struct RelevoSnapshot {
++	uint32_t serial;
++	uint32_t frameCounter;
++	uint32_t hasPixels;
++	uint32_t reserved;
++	uint16_t io[RELEVO_IO_WORDS];
++	uint16_t palette[GBA_SIZE_PALETTE_RAM / 2];
++	uint16_t oam[GBA_SIZE_OAM / 2];
++	uint16_t vram[GBA_SIZE_VRAM / 2];
++	uint32_t pixels[GBA_VIDEO_HORIZONTAL_PIXELS * GBA_VIDEO_VERTICAL_PIXELS];
++};
++
++// relevoBack is written by whichever thread runs the core, guarded by a
++// sequence lock; relevoFront belongs to the browser thread.
++static struct RelevoSnapshot relevoBack;
++static struct RelevoSnapshot relevoFront;
++static atomic_uint relevoSeq;
++static uint32_t relevoSerial = 0;
++static bool relevoCapturePixels = false;
++static struct VFile* relevoStateVf = NULL;
++static void* relevoSavedata = NULL;
++
++static void relevoCapture(struct mCore* core) {
++	if (!core || core->platform(core) != mPLATFORM_GBA) {
++		return;
++	}
++	struct GBA* gba = core->board;
++	if (!gba || !gba->video.vram) {
++		return;
++	}
++
++	atomic_fetch_add(&relevoSeq, 1);
++	relevoBack.serial = ++relevoSerial;
++	relevoBack.frameCounter = gba->video.frameCounter;
++	memcpy(relevoBack.io, gba->memory.io, sizeof(relevoBack.io));
++	memcpy(relevoBack.palette, gba->video.palette, sizeof(relevoBack.palette));
++	memcpy(relevoBack.oam, gba->video.oam.raw, sizeof(relevoBack.oam));
++	memcpy(relevoBack.vram, gba->video.vram, sizeof(relevoBack.vram));
++	relevoBack.hasPixels = 0;
++	if (relevoCapturePixels && core == renderer->core && renderer->outputBuffer && sizeof(mColor) == 4 &&
++	    gOutputBufW == GBA_VIDEO_HORIZONTAL_PIXELS && gOutputBufH == GBA_VIDEO_VERTICAL_PIXELS) {
++		memcpy(relevoBack.pixels, renderer->outputBuffer, sizeof(relevoBack.pixels));
++		relevoBack.hasPixels = 1;
++	}
++	atomic_fetch_add(&relevoSeq, 1);
++}
++
++static void relevoFrameEnded(void* context) {
++	relevoCapture(context);
++}
++
++static void relevoInstallCallbacks(struct mCore* core) {
++	if (!core) {
++		return;
++	}
++	struct mCoreCallbacks callbacks = { 0 };
++	callbacks.context = core;
++	callbacks.videoFrameEnded = relevoFrameEnded;
++	core->addCoreCallbacks(core, &callbacks);
++}
++
++// Copies the latest finished capture to the front buffer. Returns its serial
++// number, or 0 when there is nothing new that could be copied consistently;
++// in that case the front buffer must not be read.
++EMSCRIPTEN_KEEPALIVE uint32_t relevoSnapshot(void) {
++	if (!relevoSerial) {
++		return 0;
++	}
++	size_t size = relevoCapturePixels ? sizeof(relevoFront) : offsetof(struct RelevoSnapshot, pixels);
++	for (int tries = 0; tries < 200000; ++tries) {
++		unsigned before = atomic_load(&relevoSeq);
++		if (before & 1) {
++			continue;
++		}
++		memcpy(&relevoFront, &relevoBack, size);
++		if (atomic_load(&relevoSeq) == before) {
++			return relevoFront.serial;
++		}
++	}
++	return 0;
++}
++
++// Captures the state of a stopped core right now (after loading a state
++// while paused, for instance) and copies it to the front buffer.
++EMSCRIPTEN_KEEPALIVE uint32_t relevoSnapshotNow(void) {
++	if (!beginCoreAccess()) {
++		return 0;
++	}
++	relevoCapture(renderer->core);
++	endCoreAccess();
++	return relevoSnapshot();
++}
++
++EMSCRIPTEN_KEEPALIVE void relevoSetCapturePixels(bool enabled) {
++	relevoCapturePixels = enabled;
++}
++
++// 0 snapshot header, 1 I/O registers, 2 palette, 3 OAM, 4 VRAM, 5 pixels,
++// 6 last save state, 7 last savedata clone
++EMSCRIPTEN_KEEPALIVE void* relevoPointer(int what) {
++	switch (what) {
++	case 0:
++		return &relevoFront;
++	case 1:
++		return relevoFront.io;
++	case 2:
++		return relevoFront.palette;
++	case 3:
++		return relevoFront.oam;
++	case 4:
++		return relevoFront.vram;
++	case 5:
++		return relevoFront.pixels;
++	case 6:
++		return relevoStateVf ? relevoStateVf->map(relevoStateVf, relevoStateVf->size(relevoStateVf), MAP_READ) : NULL;
++	case 7:
++		return relevoSavedata;
++	default:
++		return NULL;
++	}
++}
++
++EMSCRIPTEN_KEEPALIVE uint32_t relevoSize(int what) {
++	switch (what) {
++	case 0:
++		return sizeof(relevoFront);
++	case 1:
++		return sizeof(relevoFront.io);
++	case 2:
++		return sizeof(relevoFront.palette);
++	case 3:
++		return sizeof(relevoFront.oam);
++	case 4:
++		return sizeof(relevoFront.vram);
++	case 5:
++		return sizeof(relevoFront.pixels);
++	case 6:
++		return relevoStateVf ? relevoStateVf->size(relevoStateVf) : 0;
++	default:
++		return 0;
++	}
++}
++
++// 1 when a Game Boy Advance game is loaded, 0 otherwise
++EMSCRIPTEN_KEEPALIVE int relevoIsGBA(void) {
++	return renderer && renderer->core && renderer->core->platform(renderer->core) == mPLATFORM_GBA;
++}
++
++// Serializes the core into memory. Returns the size in bytes, 0 on failure.
++EMSCRIPTEN_KEEPALIVE uint32_t relevoSaveState(int flags) {
++	if (!beginCoreAccess()) {
++		return 0;
++	}
++	if (relevoStateVf) {
++		relevoStateVf->close(relevoStateVf);
++	}
++	relevoStateVf = VFileMemChunk(NULL, 0);
++	bool ok = relevoStateVf && mCoreSaveStateNamed(renderer->core, relevoStateVf, flags);
++	endCoreAccess();
++	return ok ? relevoStateVf->size(relevoStateVf) : 0;
++}
++
++EMSCRIPTEN_KEEPALIVE bool relevoLoadState(const void* data, uint32_t size, int flags) {
++	struct VFile* vf = VFileFromConstMemory(data, size);
++	if (!vf) {
++		return false;
++	}
++	bool ok = false;
++	if (beginCoreAccess()) {
++		ok = mCoreLoadStateNamed(renderer->core, vf, flags);
++		endCoreAccess();
++	}
++	vf->close(vf);
++	return ok;
++}
++
++// Clones the cartridge save. Returns its size; relevoPointer(7) has the bytes.
++EMSCRIPTEN_KEEPALIVE uint32_t relevoSavedataClone(void) {
++	free(relevoSavedata);
++	relevoSavedata = NULL;
++	if (!beginCoreAccess()) {
++		return 0;
++	}
++	size_t size = renderer->core->savedataClone(renderer->core, &relevoSavedata);
++	endCoreAccess();
++	return size;
++}
++
++EMSCRIPTEN_KEEPALIVE bool relevoSavedataRestore(const void* data, uint32_t size) {
++	if (!beginCoreAccess()) {
++		return false;
++	}
++	bool ok = renderer->core->savedataRestore(renderer->core, data, size, true);
++	endCoreAccess();
++	return ok;
++}
++
++// Pointer to a core memory block (GBA region ids); *size receives its length.
++EMSCRIPTEN_KEEPALIVE void* relevoMemoryBlock(int id, uint32_t* size) {
++	if (size) {
++		*size = 0;
++	}
++	if (!renderer || !renderer->core) {
++		return NULL;
++	}
++	size_t blockSize = 0;
++	void* block = renderer->core->getMemoryBlock(renderer->core, id, &blockSize);
++	if (block && size) {
++		*size = blockSize;
++	}
++	return block;
++}
++
++// Runs whole frames on the calling thread while the core thread is held.
++// Meant for a paused game: frame advance and deterministic tests.
++EMSCRIPTEN_KEEPALIVE int relevoRunFrames(int count) {
++	if (count <= 0 || !beginCoreAccess()) {
++		return 0;
++	}
++#ifndef DISABLE_THREADING
++	struct mCoreSync* sync = &renderer->thread->impl->sync;
++	bool videoFrameWait = sync->videoFrameWait;
++	bool audioWait = sync->audioWait;
++	sync->videoFrameWait = false;
++	sync->audioWait = false;
++#endif
++	for (int i = 0; i < count; ++i) {
++		renderer->core->runFrame(renderer->core);
++	}
++#ifndef DISABLE_THREADING
++	sync->videoFrameWait = videoFrameWait;
++	sync->audioWait = audioWait;
++#endif
++	endCoreAccess();
++	return count;
++}
++
++EMSCRIPTEN_KEEPALIVE uint32_t relevoFrameCounter(void) {
++	if (!renderer || !renderer->core) {
++		return 0;
++	}
++	return renderer->core->frameCounter(renderer->core);
++}
++
++/*
+  * Rendering utilities and emscripten main rendering loop
+  */
+ 
+--- a/src/platform/wasm/memory.c
++++ b/src/platform/wasm/memory.c
+@@ -6,9 +6,17 @@
+ #include <mgba-util/memory.h>
+ 
+ #include <malloc.h>
++#include <string.h>
+ 
++// Relevo: on other platforms this is an anonymous mmap, which is zero-filled.
++// Returning uninitialised heap here leaked stale memory into the reserved
++// fields of save states and made them differ from run to run.
+ void* anonymousMemoryMap(size_t size) {
+-	return memalign(4096, size);
++	void* memory = memalign(4096, size);
++	if (memory) {
++		memset(memory, 0, size);
++	}
++	return memory;
+ }
+ 
+ void mappedMemoryFree(void* memory, size_t size) {

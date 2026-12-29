@@ -1,0 +1,897 @@
+/**
+ * A aplicação: liga o emulador, as vistas 2D e 3D, os saves, o editor de
+ * perfis e os controlos.
+ */
+import { Emulator } from './core/emulator';
+import type { Button } from './core/emulator';
+import { Editor } from './editor/editor';
+import { language, localizeDocument, t } from './i18n';
+import { GamepadInput } from './input/gamepad';
+import { installKeyboard } from './input/keyboard';
+import { InputMixer } from './input/mixer';
+import { installTouchPad } from './input/touch';
+import { FrameDecoder } from './ppu/frame';
+import type { LayerPick } from './ppu/frame';
+import { SCREEN_H, SCREEN_W } from './ppu/snapshot';
+import { Diorama } from './render3d/diorama';
+import { BundleError, bundleFileName, decodeBundle, encodeBundle } from './saves/bundle';
+import { store } from './saves/store';
+import { analyzeFrame, isUiSprite, newAnalysis } from './scene/analysis';
+import { builtinProfile } from './scene/builtin';
+import { Profile, ProfileError } from './scene/profile';
+import { defaultSettings, loadSettings, saveSettings } from './settings';
+import type { Quality, Settings } from './settings';
+import { sha256Hex } from './shared/hash';
+import { confirmDialog } from './ui/confirm';
+import { byId, downloadBytes, pickFile, readFileBytes, setPressed } from './ui/dom';
+import { toast } from './ui/toast';
+
+export const APP_VERSION = '0.1.0';
+const MAX_ROM_BYTES = 32 * 1024 * 1024;
+const AUTOSAVE_MS = 15_000;
+const DEMO_URL = './demo/relevo-demo.gba';
+
+interface Session {
+  romSha256: string;
+  romSize: number;
+  profile: Profile;
+  /** Número de série do instantâneo que existia antes de o jogo arrancar. */
+  staleSerial: number;
+  pendingState: Uint8Array | null;
+  profileSavedRevision: number;
+}
+
+type FixedQuality = Exclude<Quality, 'auto'>;
+
+export class App {
+  private readonly root = byId('app');
+  private readonly stage = byId('stage');
+  private readonly stageFrame = byId('stage-frame');
+  private readonly screen2d = byId<HTMLCanvasElement>('screen2d');
+  private readonly screen3d = byId<HTMLCanvasElement>('screen3d');
+  private readonly hudCanvas = byId<HTMLCanvasElement>('hud');
+  private readonly statusEl = byId('status');
+
+  private emulator: Emulator | null = null;
+  private emulatorPromise: Promise<Emulator> | null = null;
+  private session: Session | null = null;
+  private settings: Settings = defaultSettings();
+  private readonly frame = new FrameDecoder();
+  private readonly analysis = newAnalysis();
+  private diorama: Diorama | null = null;
+  private editor!: Editor;
+  private mixer!: InputMixer;
+  private gamepad!: GamepadInput;
+
+  private readonly hudCtx = this.hudCanvas.getContext('2d')!;
+  private readonly hudImage = this.hudCtx.createImageData(SCREEN_W, SCREEN_H);
+  private readonly hudPixels = new Uint32Array(this.hudImage.data.buffer);
+
+  private lastSerial = 0;
+  private recognizedStreak = 0;
+  private unrecognizedStreak = 0;
+  private showing3d = false;
+  private fastForward = false;
+  private autoQuality: FixedQuality = 'high';
+  private slowFrames = 0;
+  private fastFrames = 0;
+  private fpsFrames = 0;
+  private fpsSince = 0;
+  private fps = 0;
+  private lastTick = 0;
+  private statusKey = '';
+  private cartSaveTimer = 0;
+  private autosaveBusy = false;
+
+  async start(): Promise<void> {
+    localizeDocument();
+    this.settings = await loadSettings();
+    this.mixer = new InputMixer({
+      press: (b) => this.emulator?.press(b),
+      release: (b) => this.emulator?.release(b),
+    });
+    this.editor = new Editor({
+      frame: this.frame,
+      analysis: this.analysis,
+      profile: () => this.session?.profile ?? null,
+      snapshot: () => this.emulator?.snapshot ?? null,
+      onChange: () => this.onProfileChanged(),
+      onOpenChange: (open) => this.onEditorToggled(open),
+      reanalyze: () => this.reanalyze(),
+      exportProfile: () => this.exportProfile(),
+      importProfile: () => void this.importProfile(),
+      diorama: () => (this.showing3d ? this.diorama : null),
+    });
+    this.diorama = Diorama.create(this.screen3d);
+    this.wireUi();
+    this.applySettingsToUi();
+    this.applyEffects();
+    this.layoutStage();
+    new ResizeObserver(() => this.layoutStage()).observe(byId('mat'));
+    window.addEventListener('resize', () => this.layoutStage());
+
+    this.installTestHooks();
+    this.setStatus('status.preparing');
+    requestAnimationFrame((now) => this.tick(now));
+    try {
+      await this.ensureEmulator();
+      this.setStatus('status.ready');
+    } catch (error) {
+      this.reportCoreFailure(error);
+    }
+  }
+
+  // ------------------------------------------------------------- emulador
+
+  private ensureEmulator(): Promise<Emulator> {
+    this.emulatorPromise ??= Emulator.create(this.screen2d).then((emulator) => {
+      this.emulator = emulator;
+      emulator.onSaveDataUpdated = () => this.scheduleCartSave();
+      emulator.onCrash = () => toast(t('toast.crash'), { kind: 'error' });
+      byId('about-line').textContent = t('about.line', {
+        v: APP_VERSION,
+        core: `${emulator.info.name} ${emulator.info.version}`,
+      });
+      return emulator;
+    });
+    return this.emulatorPromise;
+  }
+
+  private reportCoreFailure(error: unknown): void {
+    this.emulatorPromise = null;
+    if (error instanceof Error && error.message === 'not-isolated') {
+      // O coi-serviceworker recarrega a página logo que fica ativo; se nem
+      // service workers houver, não há como ter memória partilhada.
+      const canIsolate = 'serviceWorker' in navigator && window.isSecureContext;
+      toast(t(canIsolate ? 'toast.isolation' : 'toast.noIsolation'), { kind: canIsolate ? 'info' : 'error', duration: 15000 });
+      return;
+    }
+    console.error(error);
+    toast(t('toast.coreFailed'), { kind: 'error' });
+  }
+
+  async openRom(rom: Uint8Array, options: { resume?: boolean } = {}): Promise<boolean> {
+    if (rom.length < 0xc0 || rom.length > MAX_ROM_BYTES) {
+      toast(t(rom.length > MAX_ROM_BYTES ? 'toast.romTooBig' : 'toast.romInvalid'), { kind: 'error' });
+      return false;
+    }
+    let emulator: Emulator;
+    try {
+      emulator = await this.ensureEmulator();
+    } catch (error) {
+      this.reportCoreFailure(error);
+      return false;
+    }
+    await this.autosave();
+    this.editor.close();
+    this.mixer.releaseAll();
+
+    const sha = await sha256Hex(rom);
+    const saved = await store.getAutosave(sha).catch(() => undefined);
+    const staleSerial = emulator.takeSnapshot();
+    if (!emulator.loadRom(rom, saved?.cart ?? null)) {
+      this.session = null;
+      this.root.dataset.game = 'none';
+      this.refreshButtons();
+      toast(t('toast.romInvalid'), { kind: 'error' });
+      return false;
+    }
+    const profile = await this.loadProfile(sha);
+    const resume = (options.resume ?? this.settings.autoResume) && saved?.state ? saved.state : null;
+    this.session = {
+      romSha256: sha,
+      romSize: rom.length,
+      profile,
+      staleSerial,
+      pendingState: resume,
+      profileSavedRevision: profile.revision,
+    };
+    this.lastSerial = staleSerial;
+    this.recognizedStreak = 0;
+    this.unrecognizedStreak = 0;
+    this.root.dataset.game = 'running';
+    emulator.setVolume(this.settings.volume);
+    emulator.resumeAudio();
+    this.applySun();
+    this.refreshButtons();
+    this.editor.onSessionChanged();
+    toast(t('toast.romLoaded'));
+    return true;
+  }
+
+  private async loadProfile(sha: string): Promise<Profile> {
+    try {
+      const stored = await store.getProfile(sha);
+      if (stored) {
+        const profile = Profile.fromJSON(stored);
+        profile.romSha256 = sha;
+        return profile;
+      }
+    } catch {
+      /* perfil guardado ilegível: recomeça do embutido ou do zero */
+    }
+    return builtinProfile(sha) ?? new Profile(sha);
+  }
+
+  private async openDemo(): Promise<void> {
+    try {
+      const response = await fetch(DEMO_URL);
+      if (!response.ok) throw new Error(String(response.status));
+      await this.openRom(new Uint8Array(await response.arrayBuffer()));
+    } catch (error) {
+      console.error(error);
+      toast(t('toast.romInvalid'), { kind: 'error' });
+    }
+  }
+
+  private async openRomFile(file: Blob): Promise<void> {
+    if (file.size > MAX_ROM_BYTES) {
+      toast(t('toast.romTooBig'), { kind: 'error' });
+      return;
+    }
+    await this.openRom(await readFileBytes(file));
+  }
+
+  private togglePause(): void {
+    const emulator = this.emulator;
+    if (!emulator?.hasGame) return;
+    if (emulator.paused) emulator.resume();
+    else emulator.pause();
+    this.refreshButtons();
+  }
+
+  private setFastForward(on: boolean): void {
+    if (this.fastForward === on) return;
+    this.fastForward = on;
+    this.emulator?.setSpeed(on ? 3 : 1);
+  }
+
+  // ---------------------------------------------------------------- saves
+
+  /** Estado atual como ficheiro de save. */
+  async exportSaveBytes(): Promise<Uint8Array | null> {
+    const { emulator, session } = this;
+    if (!emulator?.hasGame || !session) return null;
+    return encodeBundle({
+      app: `Relevo ${APP_VERSION}`,
+      core: `${emulator.info.name} ${emulator.info.version} (${emulator.info.variant})`,
+      createdAt: new Date().toISOString(),
+      rom: { sha256: session.romSha256, size: session.romSize },
+      frame: emulator.frameCounter(),
+      state: emulator.saveState(),
+      cart: emulator.getCartSave(),
+    });
+  }
+
+  private async exportSave(): Promise<void> {
+    const bytes = await this.exportSaveBytes();
+    if (!bytes || !this.session) return;
+    downloadBytes(bytes, bundleFileName(this.session.romSha256), 'application/octet-stream');
+    toast(t('toast.saveExported'));
+  }
+
+  /**
+   * Importa um ficheiro de save. `confirmMismatch` decide o que fazer quando
+   * o hash da ROM não corresponde (por omissão pergunta ao utilizador).
+   */
+  async importSaveBytes(
+    file: Uint8Array,
+    confirmMismatch: () => Promise<boolean> = () =>
+      confirmDialog(t('confirm.mismatch.title'), t('confirm.mismatch.body'), t('confirm.mismatch.ok')),
+  ): Promise<'imported' | 'imported-cart' | 'cancelled' | 'error'> {
+    const { emulator, session } = this;
+    if (!emulator?.hasGame || !session) {
+      toast(t('toast.needRom'), { kind: 'error' });
+      return 'error';
+    }
+    let bundle;
+    try {
+      bundle = await decodeBundle(file);
+    } catch (error) {
+      const code = error instanceof BundleError ? error.code : 'corrupt';
+      const key = code === 'not-a-bundle' ? 'toast.saveNotBundle' : code === 'unsupported-version' ? 'toast.saveVersion' : 'toast.saveCorrupt';
+      toast(t(key), { kind: 'error' });
+      return 'error';
+    }
+    if (bundle.rom.sha256 !== session.romSha256 && !(await confirmMismatch())) {
+      return 'cancelled';
+    }
+    if (bundle.cart) {
+      emulator.setCartSave(bundle.cart);
+    } else {
+      // O save foi tirado antes de o jogo gravar no cartucho: repõe o cartucho em branco.
+      const current = emulator.getCartSave();
+      if (current) emulator.setCartSave(new Uint8Array(current.length).fill(0xff));
+    }
+    if (bundle.state) {
+      if (!emulator.loadState(bundle.state)) {
+        toast(t('toast.saveFailed'), { kind: 'error' });
+        return 'error';
+      }
+      if (emulator.paused) emulator.takeSnapshotNow();
+      toast(t('toast.saveImported'));
+      void this.autosave();
+      return 'imported';
+    }
+    emulator.reset();
+    toast(t('toast.saveImportedCart'));
+    void this.autosave();
+    return 'imported-cart';
+  }
+
+  private async importSave(): Promise<void> {
+    const file = await pickFile(byId<HTMLInputElement>('file-save'));
+    if (file) await this.importSaveBytes(await readFileBytes(file));
+  }
+
+  /** Grava em IndexedDB o estado e o save do cartucho da ROM aberta. */
+  async autosave(): Promise<void> {
+    const { emulator, session } = this;
+    if (!emulator?.hasGame || !session || this.autosaveBusy) return;
+    // antes do primeiro frame o core ainda não tem estado que valha a pena guardar
+    if (this.lastSerial === session.staleSerial) return;
+    this.autosaveBusy = true;
+    try {
+      await store.putAutosave({
+        romSha256: session.romSha256,
+        savedAt: Date.now(),
+        frame: emulator.frameCounter(),
+        state: emulator.saveState(),
+        cart: emulator.getCartSave(),
+      });
+    } catch (error) {
+      console.warn('autosave falhou', error);
+    } finally {
+      this.autosaveBusy = false;
+    }
+  }
+
+  private scheduleCartSave(): void {
+    clearTimeout(this.cartSaveTimer);
+    this.cartSaveTimer = window.setTimeout(() => void this.autosave(), 700);
+  }
+
+  // --------------------------------------------------------------- perfis
+
+  private onProfileChanged(): void {
+    const session = this.session;
+    if (!session) return;
+    this.reanalyze();
+    this.applySun();
+    if (session.profile.revision !== session.profileSavedRevision) {
+      session.profileSavedRevision = session.profile.revision;
+      void store.putProfile(session.romSha256, session.profile.toJSON()).catch(() => undefined);
+    }
+  }
+
+  private exportProfile(): void {
+    const session = this.session;
+    if (!session) return;
+    const json = JSON.stringify(session.profile.toJSON(), null, 1);
+    downloadBytes(json, `relevo-perfil-${session.romSha256.slice(0, 8)}.json`, 'application/json');
+    toast(t('toast.profileExported'));
+  }
+
+  private async importProfile(): Promise<void> {
+    const session = this.session;
+    if (!session) return;
+    const file = await pickFile(byId<HTMLInputElement>('file-profile'));
+    if (!file) return;
+    let profile: Profile;
+    try {
+      if (file.size > 4 * 1024 * 1024) throw new ProfileError('demasiado grande');
+      profile = Profile.fromJSON(JSON.parse(await file.text()));
+    } catch {
+      toast(t('toast.profileInvalid'), { kind: 'error' });
+      return;
+    }
+    if (profile.romSha256 !== session.romSha256) {
+      const ok = await confirmDialog(t('confirm.profileMismatch.title'), t('confirm.profileMismatch.body'), t('confirm.profileMismatch.ok'));
+      if (!ok) return;
+      profile.romSha256 = session.romSha256;
+    }
+    session.profile = profile;
+    profile.revision++;
+    this.onProfileChanged();
+    this.editor.onSessionChanged();
+    toast(t('toast.profileImported', { n: profile.size }));
+  }
+
+  private applySun(): void {
+    const s = this.session?.profile.settings;
+    this.diorama?.setSun(s?.sunAzimuth ?? 315, s?.sunElevation ?? 52);
+  }
+
+  // ---------------------------------------------------------------- vistas
+
+  private setView(view: '2d' | '3d'): void {
+    if (view === '3d' && !this.diorama) {
+      toast(t('status.no3d'), { kind: 'error' });
+      return;
+    }
+    this.settings.view = view;
+    saveSettings(this.settings);
+    this.recognizedStreak = 0;
+    this.unrecognizedStreak = 0;
+    this.refreshButtons();
+  }
+
+  private toggleView(): void {
+    this.setView(this.settings.view === '3d' ? '2d' : '3d');
+  }
+
+  private show3d(show: boolean): void {
+    if (this.showing3d === show) return;
+    this.showing3d = show;
+    this.screen3d.hidden = !show;
+    this.hudCanvas.hidden = !show;
+    this.root.dataset.view = show ? '3d' : '2d';
+  }
+
+  private reanalyze(): void {
+    if (!this.session || !this.emulator?.hasGame || this.lastSerial === this.session.staleSerial) return;
+    analyzeFrame(this.frame, this.session.profile, this.settings.autoGuess, this.analysis);
+    this.sceneDirty = true;
+  }
+
+  private sceneDirty = false;
+
+  private drawHud(): void {
+    const { frame, analysis } = this;
+    const layers: [LayerPick, LayerPick, LayerPick, LayerPick] = [0, 0, 0, 0];
+    for (let i = 0; i < 4; i++) {
+      const role = analysis.roles[i];
+      layers[i] = role === 'overlay' ? 1 : role === 'world' && analysis.hasUiCells[i] ? 2 : 0;
+    }
+    let uiSprites = 0;
+    frame.compose(this.hudPixels, {
+      backdrop: false,
+      overlay: true,
+      layers,
+      cells: analysis.uiCells,
+      sprite: (sp) => {
+        const ui = isUiSprite(frame, analysis, sp);
+        if (ui) uiSprites++;
+        return ui;
+      },
+    });
+    analysis.uiSprites = uiSprites;
+    this.hudCtx.putImageData(this.hudImage, 0, 0);
+  }
+
+  private layoutStage(): void {
+    const mat = byId('mat');
+    const bench = this.stageFrame.parentElement!;
+    const padTop = 14;
+    const availW = bench.clientWidth - padTop;
+    const matStyle = getComputedStyle(mat);
+    const availH = mat.clientHeight - parseFloat(matStyle.paddingTop) - parseFloat(matStyle.paddingBottom) - padTop - 34;
+    let width = Math.max(240, Math.min(availW, availH > 160 ? availH * 1.5 : availW));
+    // escala inteira em píxeis do dispositivo quando isso custa pouco espaço
+    const dpr = window.devicePixelRatio || 1;
+    const snapped = (Math.floor((width * dpr) / SCREEN_W) * SCREEN_W) / dpr;
+    if (snapped >= width * 0.86) width = snapped;
+    this.stageFrame.style.setProperty('--stage-w', `${Math.round(width + padTop)}px`);
+    this.diorama?.resize(width, (width * 2) / 3, dpr);
+    this.editor?.onResize();
+  }
+
+  // ------------------------------------------------------------------ ciclo
+
+  private tick(now: number): void {
+    requestAnimationFrame((next) => this.tick(next));
+    const dt = this.lastTick ? now - this.lastTick : 16.7;
+    this.lastTick = now;
+    this.gamepad?.poll();
+
+    const { emulator, session } = this;
+    let fresh = false;
+    if (emulator?.hasGame && session) {
+      const serial = emulator.takeSnapshot();
+      if (serial !== 0 && serial !== this.lastSerial) {
+        this.lastSerial = serial;
+        if (session.pendingState) {
+          // o core só aceita estados depois de arrancar o primeiro frame
+          const state = session.pendingState;
+          session.pendingState = null;
+          if (emulator.loadState(state)) {
+            toast(t('toast.resumed'), {
+              action: { label: t('toast.startOver'), run: () => emulator.reset() },
+            });
+          }
+        } else {
+          this.frame.decode(emulator.snapshot);
+          analyzeFrame(this.frame, session.profile, this.settings.autoGuess, this.analysis);
+          fresh = true;
+          if (this.analysis.recognized) {
+            this.recognizedStreak++;
+            this.unrecognizedStreak = 0;
+          } else {
+            this.unrecognizedStreak++;
+            this.recognizedStreak = 0;
+          }
+        }
+      }
+    }
+
+    const wants3d = this.settings.view === '3d' && this.diorama !== null && session !== null && (emulator?.hasGame ?? false);
+    let show = this.showing3d;
+    if (!wants3d) show = false;
+    else if (!show && this.recognizedStreak >= 2) show = true;
+    else if (show && this.unrecognizedStreak >= 2) show = false;
+
+    if (show && this.diorama && emulator) {
+      try {
+        if (fresh || this.sceneDirty) {
+          if (this.analysis.recognized) {
+            this.diorama.update(this.frame, this.analysis, emulator.snapshot);
+            this.drawHud();
+          }
+          this.sceneDirty = false;
+        }
+        this.diorama.render(now);
+      } catch (error) {
+        // Qualquer falha do 3D devolve o 2D original, sem interromper o jogo.
+        console.error('3D desativado depois de um erro', error);
+        this.diorama.dispose();
+        this.diorama = null;
+        show = false;
+        this.refreshButtons();
+      }
+    }
+    this.show3d(show);
+    this.editor.tick(fresh);
+    this.measure(now, dt, show);
+    this.updateStatus();
+  }
+
+  private measure(now: number, dt: number, rendering3d: boolean): void {
+    this.fpsFrames++;
+    if (now - this.fpsSince >= 1000) {
+      this.fps = Math.round((this.fpsFrames * 1000) / (now - this.fpsSince));
+      this.fpsFrames = 0;
+      this.fpsSince = now;
+    }
+    if (!rendering3d || this.settings.quality !== 'auto' || document.hidden) return;
+    // Qualidade automática: desce depressa quando os frames atrasam, sobe devagar.
+    if (dt > 22) {
+      this.slowFrames++;
+      this.fastFrames = 0;
+    } else if (dt < 17.5) {
+      this.fastFrames++;
+      this.slowFrames = Math.max(0, this.slowFrames - 1);
+    }
+    if (this.slowFrames > 45 && this.autoQuality !== 'low') {
+      this.autoQuality = this.autoQuality === 'high' ? 'medium' : 'low';
+      this.slowFrames = 0;
+      this.diorama?.setQuality(this.autoQuality);
+    } else if (this.fastFrames > 900 && this.autoQuality !== 'high') {
+      this.autoQuality = this.autoQuality === 'low' ? 'medium' : 'high';
+      this.fastFrames = 0;
+      this.diorama?.setQuality(this.autoQuality);
+    }
+  }
+
+  // ----------------------------------------------------------------- estado
+
+  private setStatus(key: 'status.preparing' | 'status.ready'): void {
+    this.statusEl.textContent = t(key);
+    this.statusKey = key;
+  }
+
+  private updateStatus(): void {
+    const { emulator, session } = this;
+    if (!emulator?.hasGame || !session) return;
+    const parts: string[] = [this.showing3d ? '3D' : '2D'];
+    if (emulator.paused) parts.push('paused');
+    if (this.fastForward) parts.push('fast');
+    let note = '';
+    if (this.settings.view === '3d' && !this.showing3d && this.unrecognizedStreak >= 2) {
+      note = this.analysis.reason === 'bitmap-mode' || this.analysis.reason === 'blank' ? 'bitmap' : 'unrecognized';
+    }
+    const fpsText = this.settings.showFps ? String(this.fps) : '';
+    const quality = this.settings.showFps && this.settings.quality === 'auto' && this.showing3d ? this.autoQuality : '';
+    const key = `${parts.join('|')}|${note}|${fpsText}|${quality}`;
+    if (key === this.statusKey) return;
+    this.statusKey = key;
+
+    const el = this.statusEl;
+    el.textContent = '';
+    const strong = document.createElement('strong');
+    strong.textContent = this.showing3d ? '3D' : '2D';
+    el.append(strong);
+    const add = (text: string, className?: string) => {
+      const span = document.createElement('span');
+      span.textContent = text;
+      if (className) span.className = className;
+      el.append(span);
+    };
+    if (emulator.paused) add(t('status.paused'));
+    if (this.fastForward) add(t('status.fast'));
+    if (fpsText) add(t('status.fps', { n: fpsText }));
+    if (quality) add(t('status.quality', { q: t(`quality.${quality}`).toLowerCase() }));
+    if (note) {
+      add(t(note === 'bitmap' ? 'status.bitmap' : 'status.unrecognized'), 'warn');
+      if (note === 'unrecognized') {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = t('status.edit');
+        button.addEventListener('click', () => this.editor.open());
+        el.append(button);
+      }
+    }
+  }
+
+  private refreshButtons(): void {
+    const hasGame = this.emulator?.hasGame ?? false;
+    setPressed(byId('btn-2d'), this.settings.view === '2d');
+    setPressed(byId('btn-3d'), this.settings.view === '3d');
+    byId<HTMLButtonElement>('btn-3d').disabled = !this.diorama;
+    const pause = byId<HTMLButtonElement>('btn-pause');
+    pause.disabled = !hasGame;
+    pause.textContent = t(this.emulator?.paused ? 'action.resume' : 'action.pause');
+    for (const id of ['m-reset', 'm-export', 'm-import', 'm-editor']) {
+      byId<HTMLButtonElement>(id).disabled = !hasGame;
+    }
+  }
+
+  private onEditorToggled(open: boolean): void {
+    this.root.dataset.editing = open ? 'true' : 'false';
+    this.layoutStage();
+  }
+
+  // --------------------------------------------------------------- interface
+
+  private applyEffects(): void {
+    this.diorama?.setEffects(this.settings.fx);
+    this.diorama?.setQuality(this.settings.quality === 'auto' ? this.autoQuality : this.settings.quality);
+  }
+
+  private applySettingsToUi(): void {
+    const s = this.settings;
+    byId<HTMLInputElement>('set-resume').checked = s.autoResume;
+    byId<HTMLInputElement>('set-guess').checked = s.autoGuess;
+    byId<HTMLSelectElement>('set-quality').value = s.quality;
+    byId<HTMLInputElement>('fx-shadows').checked = s.fx.shadows;
+    byId<HTMLInputElement>('fx-ao').checked = s.fx.ao;
+    byId<HTMLInputElement>('fx-reflections').checked = s.fx.reflections;
+    byId<HTMLInputElement>('fx-wind').checked = s.fx.wind;
+    byId<HTMLInputElement>('fx-fog').checked = s.fx.fog;
+    byId<HTMLInputElement>('fx-dof').checked = s.fx.dof;
+    byId<HTMLInputElement>('set-fps').checked = s.showFps;
+    byId<HTMLInputElement>('set-volume').value = String(Math.round(s.volume * 100));
+    byId('out-volume').textContent = String(Math.round(s.volume * 100));
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
+    const showPad = s.showPad ?? coarse;
+    byId<HTMLInputElement>('set-pad').checked = showPad;
+    byId('pad').hidden = !showPad;
+    this.refreshButtons();
+  }
+
+  private wireUi(): void {
+    const menu = byId<HTMLDialogElement>('dlg-menu');
+    const closeMenu = () => menu.close();
+    const on = (id: string, fn: () => void) => byId(id).addEventListener('click', fn);
+    const romInput = byId<HTMLInputElement>('file-rom');
+    const chooseRom = async () => {
+      const file = await pickFile(romInput);
+      if (file) await this.openRomFile(file);
+    };
+
+    on('btn-open', () => void chooseRom());
+    on('btn-demo', () => void this.openDemo());
+    on('btn-2d', () => this.setView('2d'));
+    on('btn-3d', () => this.setView('3d'));
+    on('btn-pause', () => this.togglePause());
+    on('btn-menu', () => menu.showModal());
+    on('m-open', () => {
+      closeMenu();
+      void chooseRom();
+    });
+    on('m-demo', () => {
+      closeMenu();
+      void this.openDemo();
+    });
+    on('m-reset', () => {
+      closeMenu();
+      this.emulator?.reset();
+    });
+    on('m-export', () => {
+      closeMenu();
+      void this.exportSave();
+    });
+    on('m-import', () => {
+      closeMenu();
+      void this.importSave();
+    });
+    on('m-editor', () => {
+      closeMenu();
+      this.editor.open();
+    });
+    on('m-clear', () => {
+      void (async () => {
+        const ok = await confirmDialog(t('confirm.clear.title'), t('confirm.clear.body'), t('confirm.clear.ok'));
+        if (!ok) return;
+        await store.clearAll().catch(() => undefined);
+        saveSettings(this.settings);
+        toast(t('toast.dataCleared'));
+      })();
+    });
+    menu.addEventListener('click', (ev) => {
+      // tocar fora da folha fecha-a
+      if (ev.target === menu) menu.close();
+    });
+
+    const bindCheck = (id: string, apply: (checked: boolean) => void) => {
+      const input = byId<HTMLInputElement>(id);
+      input.addEventListener('change', () => {
+        apply(input.checked);
+        saveSettings(this.settings);
+      });
+    };
+    bindCheck('set-resume', (v) => (this.settings.autoResume = v));
+    bindCheck('set-guess', (v) => {
+      this.settings.autoGuess = v;
+      this.reanalyze();
+    });
+    bindCheck('set-fps', (v) => (this.settings.showFps = v));
+    bindCheck('set-pad', (v) => {
+      this.settings.showPad = v;
+      byId('pad').hidden = !v;
+      this.layoutStage();
+    });
+    for (const fx of ['shadows', 'ao', 'reflections', 'wind', 'fog', 'dof'] as const) {
+      bindCheck(`fx-${fx}`, (v) => {
+        this.settings.fx[fx] = v;
+        this.applyEffects();
+      });
+    }
+    const quality = byId<HTMLSelectElement>('set-quality');
+    quality.addEventListener('change', () => {
+      this.settings.quality = quality.value as Quality;
+      this.applyEffects();
+      saveSettings(this.settings);
+    });
+    const volume = byId<HTMLInputElement>('set-volume');
+    volume.addEventListener('input', () => {
+      this.settings.volume = Number(volume.value) / 100;
+      byId('out-volume').textContent = volume.value;
+      this.emulator?.setVolume(this.settings.volume);
+      saveSettings(this.settings);
+    });
+
+    // largar um ficheiro em cima da página
+    const dropHint = byId('drop-hint');
+    let dragDepth = 0;
+    window.addEventListener('dragenter', (ev) => {
+      if (!ev.dataTransfer?.types.includes('Files')) return;
+      dragDepth++;
+      dropHint.hidden = false;
+    });
+    window.addEventListener('dragleave', () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropHint.hidden = true;
+    });
+    window.addEventListener('dragover', (ev) => {
+      if (ev.dataTransfer?.types.includes('Files')) ev.preventDefault();
+    });
+    window.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      dragDepth = 0;
+      dropHint.hidden = true;
+      const file = ev.dataTransfer?.files[0];
+      if (!file) return;
+      if (file.name.toLowerCase().endsWith('.relevo')) void readFileBytes(file).then((b) => this.importSaveBytes(b));
+      else void this.openRomFile(file);
+    });
+
+    // controlos
+    const set = (source: 'keyboard' | 'touch' | 'gamepad') => ({
+      press: (b: Button) => {
+        this.emulator?.resumeAudio();
+        this.mixer.set(source, b, true);
+      },
+      release: (b: Button) => this.mixer.set(source, b, false),
+    });
+    installKeyboard({
+      ...set('keyboard'),
+      toggleView: () => this.toggleView(),
+      togglePause: () => this.togglePause(),
+      toggleEditor: () => this.editor.toggle(),
+      fastForward: (on) => this.setFastForward(on),
+      gameActive: () => this.emulator?.hasGame ?? false,
+    });
+    installTouchPad(byId('pad'), set('touch'));
+    this.gamepad = new GamepadInput({
+      ...set('gamepad'),
+      toggleView: () => this.toggleView(),
+      togglePause: () => this.togglePause(),
+      orbit: (dx, dy) => this.diorama?.orbit(dx * 0.03, dy * 0.02),
+    });
+
+    // rodar e aproximar a maqueta
+    let drag: { id: number; x: number; y: number } | null = null;
+    this.stage.addEventListener('pointerdown', (ev) => {
+      this.emulator?.resumeAudio();
+      if (!this.showing3d || this.editor.isOpen || ev.button !== 0) return;
+      drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+      this.stage.setPointerCapture(ev.pointerId);
+    });
+    this.stage.addEventListener('pointermove', (ev) => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      this.diorama?.orbit((ev.clientX - drag.x) * 0.006, (ev.clientY - drag.y) * 0.004);
+      drag.x = ev.clientX;
+      drag.y = ev.clientY;
+    });
+    const endDrag = (ev: PointerEvent) => {
+      if (drag && ev.pointerId === drag.id) drag = null;
+    };
+    this.stage.addEventListener('pointerup', endDrag);
+    this.stage.addEventListener('pointercancel', endDrag);
+    this.stage.addEventListener('dblclick', () => {
+      if (this.showing3d && !this.editor.isOpen) this.diorama?.resetCamera();
+    });
+    this.stage.addEventListener(
+      'wheel',
+      (ev) => {
+        if (!this.showing3d || this.editor.isOpen) return;
+        ev.preventDefault();
+        this.diorama?.zoom(Math.exp(ev.deltaY * 0.0012));
+      },
+      { passive: false },
+    );
+
+    // autosave: periódico e quando a página vai para segundo plano
+    window.setInterval(() => {
+      if (!document.hidden && !this.emulator?.paused) void this.autosave();
+    }, AUTOSAVE_MS);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.mixer.releaseAll();
+        void this.autosave();
+      }
+    });
+    window.addEventListener('pagehide', () => void this.autosave());
+  }
+
+  /** Ganchos para os testes automáticos (só com ?hooks=1 ou em desenvolvimento). */
+  private installTestHooks(): void {
+    const enabled = import.meta.env.DEV || new URLSearchParams(location.search).has('hooks');
+    if (!enabled) return;
+    const hooks = {
+      app: this,
+      version: APP_VERSION,
+      language,
+      ready: () => this.ensureEmulator().then(() => true),
+      openRom: (bytes: ArrayLike<number>, resume?: boolean) => this.openRom(Uint8Array.from(bytes), { resume }),
+      exportSave: async () => Array.from((await this.exportSaveBytes()) ?? []),
+      importSave: async (bytes: ArrayLike<number>, acceptMismatch?: boolean) =>
+        this.importSaveBytes(Uint8Array.from(bytes), acceptMismatch === undefined ? undefined : async () => acceptMismatch),
+      press: (b: Button) => this.mixer.set('script', b, true),
+      release: (b: Button) => this.mixer.set('script', b, false),
+      status: () => ({
+        game: this.emulator?.hasGame ?? false,
+        paused: this.emulator?.paused ?? false,
+        view: this.settings.view,
+        showing3d: this.showing3d,
+        recognized: this.analysis.recognized,
+        reason: this.analysis.reason,
+        roles: [...this.analysis.roles],
+        coverage: this.analysis.coverage,
+        uiSprites: this.analysis.uiSprites,
+        frame: this.emulator?.frameCounter() ?? 0,
+        serial: this.lastSerial,
+        romSha256: this.session?.romSha256 ?? null,
+        profileTiles: this.session?.profile.size ?? 0,
+        fps: this.fps,
+        mode: this.frame.regs.mode,
+      }),
+    };
+    (window as unknown as { __relevo: typeof hooks }).__relevo = hooks;
+  }
+
+  /** Acesso para testes e para o editor. */
+  get debug() {
+    return { emulator: this.emulator, frame: this.frame, analysis: this.analysis, diorama: this.diorama, session: this.session };
+  }
+}

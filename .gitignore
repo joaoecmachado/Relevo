@@ -1,0 +1,16 @@
+node_modules/
+dist/
+homebrew/build/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+# ROMs e saves de quem desenvolve nunca entram no repositório.
+*.gba
+*.gbc
+*.gb
+*.sav
+*.ss0
+*.relevo
+# A única ROM permitida é a demo de primeira parte.
+!public/demo/relevo-demo.gba
