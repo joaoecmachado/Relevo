@@ -149,6 +149,8 @@ rede.
 
 ## Limites conhecidos
 
+- **Para saber como fica o teu jogo**, abre o menu, Sobre, «Verificar todos os mapas».
+  Corre no teu aparelho e o relatório só tem números.
 - **A vista em voxels só foi testada com o homebrew do repositório.** Nos jogos
   a sério, as formas são deduzidas da arte e é de esperar que algumas saiam mal.
 - Combates, menus e ecrãs de título ficam sempre em 2D.

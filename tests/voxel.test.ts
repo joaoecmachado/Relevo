@@ -13,6 +13,7 @@ import { buildStamp, buildTerrain } from '../src/voxel/geometry';
 import { borderCell, connectionOrigin, mapHeaderAddress, NORTH, readMap, romCells } from '../src/voxel/maps';
 import { buildRegion } from '../src/voxel/region';
 import { analyze, GRASS, LEDGE, MASS, StampImage, SUB, WATER } from '../src/voxel/shapes';
+import { listMaps, rankIssues, survey, surveyMap } from '../src/voxel/survey';
 import { decodePalettes, decodeTiles, MetatileTable } from '../src/voxel/tileset';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -241,6 +242,32 @@ describe.each(Object.entries(ROMS))('disposição %s', (_, path) => {
     const faults = inspect(region, broken, art, palette).findings.map((f) => f.fault);
     expect(faults).toContain('wall-gap');
     expect(faults).toContain('in-the-way');
+  });
+
+  it('percorre todos os mapas do jogo a partir da ROM', async () => {
+    const entries = listMaps(bus, game);
+    expect(entries.map((e) => e.map.key)).toEqual(['0.0', '0.1', '0.2', '0.3']);
+    const seen: number[] = [];
+    const result = (await survey(bus, game, (done) => seen.push(done), () => false))!;
+    expect(result.maps).toHaveLength(4);
+    expect(result.issues).toEqual([]);
+    expect(seen[seen.length - 1]).toBe(4);
+    // o relatório não leva imagens: só chaves conhecidas, números e textos curtos
+    const text = JSON.stringify(result);
+    expect(text.length).toBeLessThan(2000);
+    expect(new Set(Object.keys(result.maps[0]!))).toEqual(new Set(['key', 'twins', 'w', 'h', 'type', 'sets', 'pieces', 'triangles', 'ms', 'findings']));
+  });
+
+  it('um mapa estragado não para a verificação, e o mesmo defeito em várias casas conta uma vez', () => {
+    const [town] = listMaps(bus, game);
+    const report = surveyMap(bus, game, { map: { ...town!.map, w: -1 }, twins: [] });
+    expect(report.findings[0]!.fault).toBe('error');
+    expect(report.error).toBeTruthy();
+    const flat = { fault: 'flat' as const, x: 1, y: 2, size: 2, ids: [5, 4] };
+    const good = surveyMap(bus, game, town!);
+    const issues = rankIssues([{ ...good, findings: [flat] }, { ...good, key: '0.9', findings: [{ ...flat, x: 7, ids: [4, 5] }] }, report], game.primaryMetatiles);
+    expect(issues.map((i) => i.fault)).toEqual(['error', 'flat']);
+    expect(issues[1]!.places.map((p) => p.key)).toEqual(['0.0', '0.9']);
   });
 
   it('a geometria só aponta para píxeis do próprio metatile e não tem buracos nos números', () => {

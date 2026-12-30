@@ -398,6 +398,64 @@ export class VoxelView {
     this.culledAt.count = -1;
   }
 
+  /** De onde se lê o jogo, para quem o queira percorrer. */
+  get source(): { bus: Bus; game: GameLayout } | null {
+    return this.bus && this.game ? { bus: this.bus, game: this.game } : null;
+  }
+
+  // --------------------------------------------------------------- visita
+
+  private visiting = false;
+
+  /**
+   * Mostra um sítio de um mapa qualquer do jogo, tal como está na ROM e sem
+   * personagens. Não toca no jogo, que entretanto deve estar em pausa.
+   */
+  visit(map: MapInfo, x: number, y: number): boolean {
+    const { bus, game } = this;
+    if (!bus || !game) return false;
+    this.visiting = true;
+    const cells = romCells(bus, map);
+    const known = this.maps.get(map.key);
+    this.setCurrent(bus, game, known && known.map.layout === map.layout && same(known.cells, cells) ? known : this.build(bus, game, map, cells));
+    this.layout();
+    this.gloom = 0;
+    this.figures.geometry.instanceCount = 0;
+    this.mirrored.geometry.instanceCount = 0;
+    this.focus.ready = false;
+    this.moveVisit(x * 16 + 8, y * 16 + 8, true);
+    return true;
+  }
+
+  /** Desloca a visita, em píxeis do mapa. */
+  moveVisit(x: number, z: number, absolute = false): void {
+    if (!this.visiting || !this.current) return;
+    const f = this.focus;
+    const { w, h } = this.current.map;
+    f.x = THREE.MathUtils.clamp(absolute ? x : f.x + x, 0, w * 16);
+    f.z = THREE.MathUtils.clamp(absolute ? z : f.z + z, 0, h * 16);
+    const y = this.heightAt(f.x, f.z + 4);
+    f.y = f.ready ? f.y + (y - f.y) * 0.15 : y;
+    f.ready = true;
+    // sem o jogo a correr, as cores são as da ROM
+    const next = this.neighbours.find((n) => !this.maps.has(n.map.key));
+    if (next && this.bus && this.game) this.build(this.bus, this.game, next.map, romCells(this.bus, next.map));
+    this.layout();
+    for (const p of this.placed) p.built.pair.atlas.restore();
+    this.current.averageBorder(this.current.pair.atlas.romPalette, this.apronColor);
+  }
+
+  endVisit(): void {
+    if (!this.visiting) return;
+    this.visiting = false;
+    // o mapa em que se está volta a ser escolhido no próximo frame
+    this.current = null;
+    this.placed = [];
+    this.neighbours = [];
+    this.focus.ready = false;
+    this.culledAt.count = -1;
+  }
+
   private refreshColours(snapshot: VideoSnapshot): void {
     const { game, current } = this;
     const live = current!.pair.atlas;
@@ -640,6 +698,10 @@ export class VoxelView {
 
   /** Onde está a personagem no ecrã, para abrir o que a tapa. */
   private peek(rise: number): void {
+    if (this.visiting) {
+      (this.shared.uPeek!.value as THREE.Vector3).set(0, 0, 0);
+      return;
+    }
     const p = new THREE.Vector3(0, 12 * rise, 3).project(this.camera);
     const { width, height } = this.sceneTarget;
     (this.shared.uPeek!.value as THREE.Vector3).set((p.x * 0.5 + 0.5) * width, (p.y * 0.5 + 0.5) * height, (height / 160) * 25 * this.zoom * this.nudge.zoom);

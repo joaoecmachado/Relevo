@@ -533,6 +533,28 @@ tratam cada tipo de objeto. O que se aproveitou, em código próprio:
 - O homebrew ganhou uma oficina com um exemplar de cada feitio, incluindo
   móveis nas duas camadas da parede e da mesma cor que ela.
 
+### Como saber se todos os mapas ficam bem (`check.ts`, `survey.ts`)
+
+Não se sabia. O autor só tem o homebrew e as capturas que o dono do jogo envia, e
+cada captura nova mostrou um caso que faltava. Entregar a ROM a quem desenvolve
+resolvia, mas quebrava a primeira regra do projeto: ela não sai do aparelho.
+Em vez disso, a verificação foi ter com a ROM.
+
+- **«Verificar todos os mapas»** (menu, Sobre) percorre os cabeçalhos da ROM,
+  constrói cada desenho em 3D e mede: objetos sólidos em cima de chão por onde
+  se anda, coisas sólidas que ficaram deitadas, falhas na parede, colunas altas
+  demais, móveis que a 45 graus não dão o desenho, alturas adivinhadas e erros.
+- **Junta os casos iguais.** O mesmo metatile mal lido em trinta casas é uma
+  linha, com o número de sítios. As piores primeiro.
+- **Cada linha abre o sítio em 3D**, sem lá ir a pé, e também se pode passear
+  por todos os mapas. O jogo fica em pausa; um teste compara RAM, vídeo, save e
+  save state antes e depois.
+- **O relatório é só números**: chaves de mapa, números de metatile, medidas.
+  Só sai do aparelho se a pessoa o guardar e o enviar.
+- **O que a verificação não vê**: se uma coisa é bonita, ou se um H plausível é
+  o certo. Qualquer H respeita a vista a 45 graus, por isso essa medida apanha
+  erros de construção e não de altura. Zero problemas não quer dizer perfeito.
+
 ### Porque não se usou um dos projetos que já existem
 
 Pesquisado a meio do trabalho (devia ter sido no início). Há vários:
@@ -580,8 +602,19 @@ Sem rodeios.
 7. **O som usa uma API antiga do browser** (ScriptProcessorNode, através do
    SDL do core). O Chrome avisa que está obsoleta.
 
+8. **Ainda por tratar na vista em voxels**, apesar de os outros projetos já
+   mostrarem como: portas a abrir, montadas na água (ficam de pé em vez de
+   deitadas), telhados sobre a planta inteira das casas e falésias a 45 graus
+   por degrau. Combates e tempo (chuva, neve) continuam em 2D.
+
 ### Não foi testado
 
+- **«Verificar todos os mapas» num jogo a sério.** Só correu nos quatro mapas do
+  homebrew, onde não encontra nada, e num mapa estragado de propósito. O tempo
+  num telemóvel é uma estimativa (30 ms por mapa neste computador).
+- **Os móveis num jogo a sério**, depois da mudança. A oficina do homebrew
+  copia os casos vistos numa captura, mas foi desenhada por quem escreveu as
+  regras.
 - **A vista em voxels num jogo comercial**, a não ser por capturas de quem pediu
   o projeto: a primeira, num iPhone, mostrou o mapa, as casas e a personagem
   nos sítios certos (e a escuridão a mais, já corrigida). Os testes automáticos

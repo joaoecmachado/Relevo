@@ -79,6 +79,12 @@
             <canvas class="layer pick" id="pick" hidden></canvas>
             <p class="badge" id="badge" hidden></p>
           </div>
+          <div class="visit" id="visit" hidden>
+            <button type="button" class="btn" id="visit-prev" data-i18n="visit.prev">Anterior</button>
+            <p id="visit-text" aria-live="polite"></p>
+            <button type="button" class="btn" id="visit-next" data-i18n="visit.next">Seguinte</button>
+            <button type="button" class="btn btn-solid" id="visit-close" data-i18n="visit.close">Voltar ao jogo</button>
+          </div>
 
         <aside class="legend" id="legend" hidden aria-labelledby="legend-title">
           <div class="legend-head">
@@ -388,6 +394,18 @@
             <p class="fine" data-i18n="menu.checkNote">O que a app reconheceu neste jogo. Só números: não inclui gráficos nem texto do jogo.</p>
             <pre class="report" id="report"></pre>
             <div class="row"><button type="button" class="btn" id="m-copy-report" data-i18n="action.copyReport">Copiar</button></div>
+            <div id="survey" hidden>
+              <h3 data-i18n="survey.title">Todos os mapas</h3>
+              <p class="fine" data-i18n="survey.note">Constrói em 3D cada mapa deste jogo, mesmo os que ainda não visitaste, e procura o que ficou mal. Corre neste aparelho e não mexe no teu save.</p>
+              <div class="row">
+                <button type="button" class="btn btn-solid" id="survey-run" data-i18n="survey.run">Verificar todos os mapas</button>
+                <button type="button" class="btn" id="survey-browse" data-i18n="survey.browse">Passear pelos mapas</button>
+                <button type="button" class="btn" id="survey-save" data-i18n="survey.save" hidden>Guardar relatório</button>
+              </div>
+              <progress id="survey-bar" hidden></progress>
+              <p class="fine" id="survey-line" aria-live="polite"></p>
+              <ol class="survey-list" id="survey-list"></ol>
+            </div>
             <h3>Relevo</h3>
             <p class="fine" id="about-line"></p>
             <p class="fine">

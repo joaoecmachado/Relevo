@@ -24,7 +24,7 @@ export class MetatileArt {
 
   constructor(
     readonly table: MetatileTable,
-    private readonly tiles: Uint8Array,
+    readonly romTiles: Uint8Array,
     private readonly palette: Uint16Array,
   ) {}
 
@@ -41,7 +41,7 @@ export class MetatileArt {
         const sy = entry & 0x800 ? 7 - y : y;
         for (let x = 0; x < 8; x++) {
           const sx = entry & 0x400 ? 7 - x : x;
-          const c = (this.tiles[at + sy * 4 + (sx >> 1)]! >> ((sx & 1) * 4)) & 15;
+          const c = (this.romTiles[at + sy * 4 + (sx >> 1)]! >> ((sx & 1) * 4)) & 15;
           if (c) out[(oy + y) * CELL + ox + x] = bank | c;
         }
       }

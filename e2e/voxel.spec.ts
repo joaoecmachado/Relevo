@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { bootRom, fingerprint, nextTick, openApp, restartPaused, runFrames, tap } from './helpers';
+import { bootRom, fingerprint, nextTick, openApp, openMenu, restartPaused, runFrames, tap } from './helpers';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const rom = (path: string) => readFileSync(join(root, path));
@@ -197,5 +197,54 @@ test.describe('voxels', () => {
       expect((await probe(page)).summary).not.toBeNull();
     });
     expect(voxels).toEqual(plain);
+  });
+
+  test('verifica todos os mapas e visita-os sem tocar no jogo', async ({ page }) => {
+    await openApp(page, '&view=3d');
+    await bootRom(page, VILA.F);
+    await expect.poll(() => showing(page), { timeout: 30_000 }).toBe(true);
+    await restartPaused(page);
+    await runFrames(page, 60);
+    const before = await fingerprint(page);
+
+    await openMenu(page, 'about');
+    await page.click('#survey-run');
+    await expect(page.locator('#survey-line')).toContainText('4 ', { timeout: 60_000 });
+    await expect(page.locator('#survey-save')).toBeVisible();
+    await expect(page.locator('#survey-list li')).toHaveCount(0);
+
+    const place = () => page.evaluate(() => {
+      const view = (window.__relevo.app as unknown as { voxels: { focus: { x: number; z: number }; summary: { map: string } | null } }).voxels;
+      const f = view.focus;
+      return { map: view.summary?.map, x: Math.round(f.x), z: Math.round(f.z) };
+    });
+    await page.click('#survey-browse');
+    await expect(page.locator('#visit')).toBeVisible();
+    await expect(page.locator('#voxels')).toBeVisible();
+    expect((await place()).map).toBe('0.0');
+    for (const map of ['0.1', '0.2', '0.3']) {
+      await page.click('#visit-next');
+      expect((await place()).map).toBe(map);
+    }
+    // os direcionais passeiam a câmara
+    const from = await place();
+    await page.evaluate(() => window.__relevo.app.debug && window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight', key: 'ArrowRight' })));
+    await expect.poll(async () => (await place()).x).toBeGreaterThan(from.x + 8);
+    await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keyup', { code: 'ArrowRight', key: 'ArrowRight' })));
+
+    await page.click('#visit-close');
+    await expect(page.locator('#visit')).toBeHidden();
+    await expect.poll(async () => (await place()).map).toBe('0.0');
+    expect(await fingerprint(page)).toEqual(before);
+
+    // um problema na lista leva ao sítio
+    await openMenu(page, 'about');
+    await page.evaluate(() => {
+      const panel = (window.__relevo.app as unknown as { surveyPanel: { show(r: unknown): void } }).surveyPanel;
+      panel.show({ game: 'X', seconds: 1, maps: [{ findings: [1] }], issues: [{ fault: 'flat', ids: [1], weight: 1, places: [{ key: '0.3', x: 3, y: 4 }, { key: '0.2', x: 2, y: 2 }] }] });
+    });
+    await page.locator('#survey-list button').first().click();
+    await expect(page.locator('#visit-text')).toHaveText('Ficou deitado no chão. Mapa 0.3 (1 de 2)');
+    expect(await place()).toMatchObject({ map: '0.3', x: 56, z: 72 });
   });
 });

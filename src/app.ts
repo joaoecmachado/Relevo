@@ -31,13 +31,19 @@ import { byId, fileStem, pickFile, pickFiles, readFileBytes, saveFile, setPresse
 import { fitToScreen, installPadEditor, isCoarse, isIos, isStandalone, layoutPlayer, orientation, placeControl } from './ui/layout';
 import { LibraryView } from './ui/library-view';
 import { Menu } from './ui/menu';
+import { SurveyPanel } from './ui/survey-panel';
+import type { Stop } from './ui/survey-panel';
 import { toast } from './ui/toast';
 import { Bus } from './voxel/bus';
 import { detectGame } from './voxel/games';
+import type { GameLayout } from './voxel/games';
 import type { FieldState } from './voxel/field';
+import { mapHeaderAddress, readMap } from './voxel/maps';
+import { listMaps, survey } from './voxel/survey';
+import type { SurveyResult } from './voxel/survey';
 import { VoxelView } from './voxel/view';
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.0';
 const AUTOSAVE_MS = 15_000;
 const DEMO_URL = './demo/relevo-vila.gba';
 
@@ -92,6 +98,9 @@ export class App {
   private readonly analysis = newAnalysis();
   private diorama: Diorama | null = null;
   private voxels: VoxelView | null = null;
+  private surveyPanel!: SurveyPanel;
+  /** A ver um mapa sem lá estar: o jogo fica em pausa. */
+  private visit: { keys: Set<Button> } | null = null;
   /** O mundo do último frame em voxels, ou porque é que não há. */
   private field: FieldState | string = '';
   private editor!: Editor;
@@ -149,8 +158,9 @@ export class App {
       /* browser sem audioSession */
     }
     this.mixer = new InputMixer({
-      press: (b) => this.emulator?.press(b),
-      release: (b) => this.emulator?.release(b),
+      // numa visita os direcionais mexem a câmara, e o jogo não ouve nada
+      press: (b) => (this.visit ? this.visit.keys.add(b) : this.emulator?.press(b)),
+      release: (b) => (this.visit?.keys.delete(b) ? undefined : this.emulator?.release(b)),
     });
     this.editor = new Editor({
       frame: this.frame,
@@ -192,9 +202,18 @@ export class App {
       cheats: () => this.session?.cheats ?? [],
       setCheats: (cheats) => this.setCheats(cheats),
       report: () => this.report(),
+      onAbout: () => this.surveyPanel.refresh(),
       storageLine: () => this.storageLine(),
       onOpen: () => this.autoPause(),
       onClose: () => this.autoResume(),
+    });
+    this.surveyPanel = new SurveyPanel({
+      available: () => !!this.session?.voxelGame && !this.voxelLost,
+      run: (onProgress, stopped) => this.withRom((bus, game) => survey(bus, game, onProgress, stopped)),
+      places: () => this.withRom((bus, game) => listMaps(bus, game).map(({ map }) => ({ key: map.key, x: map.w >> 1, y: map.h >> 1, label: '' }))),
+      visit: (stop) => this.startVisit(stop),
+      leave: () => this.endVisit(),
+      save: (result) => this.saveSurvey(result),
     });
     this.wireUi();
     this.watchGraphicsContexts();
@@ -339,6 +358,7 @@ export class App {
     const usable = layout !== null && this.voxels !== null;
     this.voxels?.setGame(usable ? new Bus(rom, emulator.ram.ewram, emulator.ram.iwram) : null, usable ? layout : null);
     this.field = '';
+    this.surveyPanel.reset();
     emulator.setCaptureRam(usable);
     return usable ? `${layout!.code} r${layout!.revision}` : null;
   }
@@ -422,6 +442,7 @@ export class App {
 
   /** Sai do jogo: guarda, desliga o core e mostra a biblioteca. */
   private async leaveGame(): Promise<void> {
+    this.endVisit();
     this.menu.close();
     this.editor.close();
     this.setPadEditing(false);
@@ -492,7 +513,7 @@ export class App {
   }
 
   private autoResume(): void {
-    if (!this.autoPaused || document.hidden || this.menu.isOpen) return;
+    if (!this.autoPaused || document.hidden || this.menu.isOpen || this.visit) return;
     this.autoPaused = false;
     this.emulator?.resume();
     this.emulator?.resumeAudio();
@@ -1133,6 +1154,7 @@ export class App {
     const dt = this.lastTick ? now - this.lastTick : 16.7;
     this.lastTick = now;
     this.gamepad?.poll();
+    if (this.visit) return this.drawVisit(now, dt);
 
     const { emulator, session } = this;
     let fresh = false;
@@ -1209,6 +1231,72 @@ export class App {
     this.editor.tick(fresh);
     this.measure(now, dt, show);
     this.updateStatus();
+  }
+
+  // -------------------------------------------------- verificar e visitar
+
+  /** Só leitura, e da ROM: as RAM vazias garantem que não se depende do jogo a correr. */
+  private withRom<T>(use: (bus: Bus, game: GameLayout) => T): T {
+    const { game, bus } = this.voxels!.source!;
+    return use(new Bus(bus.rom, new Uint8Array(0x40000), new Uint8Array(0x8000)), game);
+  }
+
+  private startVisit(stop: Stop): boolean {
+    const map = this.withRom((bus, game) => {
+      const [group, num] = stop.key.split('.').map(Number) as [number, number];
+      return readMap(bus, game, mapHeaderAddress(bus, game, group, num), stop.key);
+    });
+    if (!map || !this.voxels) return false;
+    try {
+      if (!this.voxels.visit(map, stop.x, stop.y)) return false;
+    } catch (error) {
+      this.endVisit();
+      this.dropVoxels(error);
+      return false;
+    }
+    if (!this.visit) {
+      this.autoPause();
+      this.visit = { keys: new Set() };
+      this.root.dataset.visiting = 'true';
+      this.surveyPanel.showBar(true);
+      this.hudCtx.clearRect(0, 0, 240, 160);
+      this.menu.close();
+      this.layoutStage();
+    }
+    return true;
+  }
+
+  private endVisit(): void {
+    if (!this.visit) return;
+    this.visit = null;
+    delete this.root.dataset.visiting;
+    this.surveyPanel.showBar(false);
+    this.voxels?.endVisit();
+    // o frame parado volta a ler-se, para se ver logo onde se estava
+    this.lastSerial = 0;
+    this.sceneDirty = true;
+    this.layoutStage();
+    this.autoResume();
+  }
+
+  private drawVisit(now: number, dt: number): void {
+    const { keys } = this.visit!;
+    const step = Math.min(dt, 50) * (keys.has('b') ? 0.3 : 0.12);
+    const axis = (less: Button, more: Button) => (keys.has(more) ? step : 0) - (keys.has(less) ? step : 0);
+    try {
+      this.voxels!.moveVisit(axis('left', 'right'), axis('up', 'down'));
+      this.voxels!.render(now);
+      this.show3d(true);
+    } catch (error) {
+      this.endVisit();
+      this.dropVoxels(error);
+    }
+  }
+
+  /** O relatório leva números de mapa e de metatile e medidas. Nada do jogo se pode reconstruir a partir dele. */
+  private saveSurvey(result: SurveyResult): void {
+    const body = JSON.stringify({ app: `Relevo ${APP_VERSION}`, rom: this.session!.romSha256.slice(0, 16), ...result }, (_, v: unknown) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : v));
+    void saveFile(body, `relevo-mapas-${result.game.slice(0, 4)}.json`, 'application/json');
   }
 
   /** Lê o mundo deste frame. Falso se o ecrã não for o do mapa (menus, combates, título). */

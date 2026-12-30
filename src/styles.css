@@ -496,6 +496,7 @@ a:hover {
 
 .mat {
   grid-row: 2;
+  position: relative;
   display: flex;
   min-height: 0;
   touch-action: none;
@@ -567,6 +568,49 @@ a:hover {
 .app[data-editing='true'] .pick {
   pointer-events: auto;
   cursor: crosshair;
+}
+
+/* Visita a um mapa: o nome do sítio e como ir ao seguinte, por cima da imagem. */
+.visit {
+  position: absolute;
+  z-index: 6;
+  top: calc(var(--st) + 0.5rem);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: calc(100% - 1rem);
+  padding: 0.35rem;
+  background: var(--mat);
+  border-radius: 3px;
+  font-size: var(--step--1);
+}
+.visit p {
+  margin: 0;
+  padding: 0 0.3rem;
+  min-width: 7rem;
+  text-align: center;
+}
+.visit .btn {
+  flex: none;
+}
+@media (max-width: 32rem) {
+  .visit {
+    left: 0.5rem;
+    right: 0.5rem;
+    transform: none;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .visit p {
+    order: -1;
+    flex: 1 0 100%;
+  }
+}
+.app[data-visiting='true'] .pad > :not(#dpad),
+.app[data-visiting='true'] .badge {
+  visibility: hidden;
 }
 
 .badge {
@@ -1304,6 +1348,24 @@ textarea {
   justify-self: start;
 }
 
+.survey-list {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.survey-list .btn {
+  width: 100%;
+  text-align: left;
+}
+#survey > * + * {
+  margin-top: 0.7rem;
+}
+#survey progress {
+  width: 100%;
+  accent-color: var(--signal);
+}
 .report {
   margin: 0;
   padding: 0.7rem;

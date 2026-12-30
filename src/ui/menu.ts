@@ -19,6 +19,7 @@ export interface MenuHandlers {
   cheats(): Cheat[];
   setCheats(cheats: Cheat[]): boolean;
   report(): string;
+  onAbout(): void;
   storageLine(): Promise<string>;
   onOpen(): void;
   onClose(): void;
@@ -88,7 +89,10 @@ export class Menu {
     if (tab === 'game') void this.drawSlots();
     if (tab === 'controls') this.drawBinds();
     if (tab === 'cheats') this.drawCheats();
-    if (tab === 'about') byId('report').textContent = this.h.report();
+    if (tab === 'about') {
+      byId('report').textContent = this.h.report();
+      this.h.onAbout();
+    }
     if (tab === 'files') void this.h.storageLine().then((line) => (byId('storage-line').textContent = line));
   }
 

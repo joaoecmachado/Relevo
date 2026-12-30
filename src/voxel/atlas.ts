@@ -98,6 +98,12 @@ export class PairAtlas {
     this.refreshGround();
   }
 
+  /** Volta aos tiles e às cores da ROM. */
+  restore(): void {
+    this.setTiles(this.art.romTiles, 1024);
+    this.setPalette(this.romPalette);
+  }
+
   /**
    * O que conta como chão cresce quando se junta outro mapa do mesmo par, mas
    * não nos metatiles que já fazem parte de um objeto: ficava com buracos.
