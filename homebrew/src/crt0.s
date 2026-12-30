@@ -11,8 +11,14 @@
 _start:
 	b	rom_start		@ 0x00 instrução de entrada
 	.space	156			@ 0x04 área do logótipo: vazia de propósito
+	.ifdef	VILA
+	.ascii	"RELEVO VILA\0"		@ 0xA0 título (12 bytes)
+	.ascii	"RLV"			@ 0xAC código inventado: RLV + variante
+	.byte	VILA
+	.else
 	.ascii	"RELEVO DEMO\0"		@ 0xA0 título (12 bytes)
 	.ascii	"RLVD"			@ 0xAC código inventado para este homebrew
+	.endif
 	.ascii	"00"			@ 0xB0
 	.byte	0x96			@ 0xB2 valor fixo do formato
 	.byte	0x00			@ 0xB3
@@ -22,7 +28,10 @@ _start:
 	.byte	0x00			@ 0xBD complemento (preenchido por build.sh)
 	.space	2			@ 0xBE
 
-rom_start:				@ 0xC0
+	.ifdef	VILA
+	.word	MapGroups		@ 0xC0 tabela de mapas, para o leitor a encontrar
+	.endif
+rom_start:				@ 0xC0 (0xC4 na vila)
 	mov	r0, #0xD2		@ modo IRQ, interrupções inibidas
 	msr	cpsr_c, r0
 	ldr	sp, =0x03007FA0

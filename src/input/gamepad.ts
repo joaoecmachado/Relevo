@@ -1,43 +1,24 @@
-/** Comandos (Gamepad API), lidos uma vez por frame. */
-import type { Button } from '../core/emulator';
+/** Comandos (Gamepad API), lidos uma vez por frame, com botões à escolha. */
+import type { Action, PadBinds } from './actions';
+import { ACTIONS, DEFAULT_PAD } from './actions';
 
 export interface GamepadHandlers {
-  press(button: Button): void;
-  release(button: Button): void;
-  toggleView(): void;
-  toggleCamera(): void;
-  togglePause(): void;
+  down(action: Action): void;
+  up(action: Action): void;
+  binds(): PadBinds;
   /** Rotação da câmara com o manípulo direito, em unidades por frame. */
   orbit(dx: number, dy: number): void;
 }
 
-// Disposição "standard": o botão da direita é o A da consola e o de baixo o B.
-const MAP: readonly (readonly [number, Button])[] = [
-  [1, 'a'],
-  [0, 'b'],
-  [4, 'l'],
-  [5, 'r'],
-  [6, 'l'],
-  [7, 'r'],
-  [8, 'select'],
-  [9, 'start'],
-  [12, 'up'],
-  [13, 'down'],
-  [14, 'left'],
-  [15, 'right'],
-];
-const BUTTON_VIEW = 3;
-const BUTTON_CAMERA = 2;
-const BUTTON_PAUSE = 16;
 const STICK_ON = 0.55;
 const STICK_DEAD = 0.18;
 
 export class GamepadInput {
-  private held = new Set<Button>();
-  private viewDown = false;
-  private cameraDown = false;
-  private pauseDown = false;
+  private held = new Set<Action>();
+  private pressed = new Set<number>();
   connected = false;
+  /** Quando definido, o próximo botão premido é entregue aqui em vez de comandar alguma coisa. */
+  capture: ((button: number) => void) | null = null;
 
   constructor(private readonly handlers: GamepadHandlers) {}
 
@@ -51,10 +32,31 @@ export class GamepadInput {
       }
     }
     this.connected = pad !== null;
-    const want = new Set<Button>();
+    if (!pad && this.held.size === 0) return;
+
+    if (pad && this.capture) {
+      for (let i = 0; i < pad.buttons.length; i++) {
+        const on = pad.buttons[i]!.pressed;
+        if (on && !this.pressed.has(i)) {
+          const deliver = this.capture;
+          this.capture = null;
+          this.pressed.add(i);
+          deliver(i);
+          break;
+        }
+        if (!on) this.pressed.delete(i);
+      }
+      return;
+    }
+
+    const want = new Set<Action>();
     if (pad) {
-      for (const [index, button] of MAP) {
-        if (pad.buttons[index]?.pressed) want.add(button);
+      this.pressed.clear();
+      for (let i = 0; i < pad.buttons.length; i++) if (pad.buttons[i]!.pressed) this.pressed.add(i);
+      const binds = this.handlers.binds();
+      for (const action of ACTIONS) {
+        const index = binds[action] ?? DEFAULT_PAD[action];
+        if (index !== undefined && this.pressed.has(index)) want.add(action);
       }
       const ax = pad.axes[0] ?? 0;
       const ay = pad.axes[1] ?? 0;
@@ -62,32 +64,19 @@ export class GamepadInput {
       if (ax > STICK_ON) want.add('right');
       if (ay < -STICK_ON) want.add('up');
       if (ay > STICK_ON) want.add('down');
-
-      const view = pad.buttons[BUTTON_VIEW]?.pressed ?? false;
-      if (view && !this.viewDown) this.handlers.toggleView();
-      this.viewDown = view;
-      const camera = pad.buttons[BUTTON_CAMERA]?.pressed ?? false;
-      if (camera && !this.cameraDown) this.handlers.toggleCamera();
-      this.cameraDown = camera;
-      const pause = pad.buttons[BUTTON_PAUSE]?.pressed ?? false;
-      if (pause && !this.pauseDown) this.handlers.togglePause();
-      this.pauseDown = pause;
-
       const rx = pad.axes[2] ?? 0;
       const ry = pad.axes[3] ?? 0;
       if (Math.abs(rx) > STICK_DEAD || Math.abs(ry) > STICK_DEAD) this.handlers.orbit(rx, ry);
     }
-    for (const b of want) {
-      if (!this.held.has(b)) {
-        this.held.add(b);
-        this.handlers.press(b);
-      }
+    for (const action of want) {
+      if (this.held.has(action)) continue;
+      this.held.add(action);
+      this.handlers.down(action);
     }
-    for (const b of [...this.held]) {
-      if (!want.has(b)) {
-        this.held.delete(b);
-        this.handlers.release(b);
-      }
+    for (const action of [...this.held]) {
+      if (want.has(action)) continue;
+      this.held.delete(action);
+      this.handlers.up(action);
     }
   }
 }

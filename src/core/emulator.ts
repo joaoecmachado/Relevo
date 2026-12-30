@@ -3,8 +3,8 @@
  * carregar uma ROM a partir de bytes em memória, botões, save states e save
  * do cartucho como bytes, e o instantâneo de vídeo de cada frame.
  *
- * A ROM só existe em memória: vai para o sistema de ficheiros virtual do
- * core (RAM) e nunca é persistida nem enviada para lado nenhum.
+ * A ROM vai para o sistema de ficheiros virtual do core (RAM). Quem a guarda
+ * na biblioteca deste dispositivo é a app; daqui nunca sai para lado nenhum.
  */
 import type { MgbaFactory, MgbaModule } from './mgba';
 import type { VideoSnapshot } from '../ppu/snapshot';
@@ -31,6 +31,15 @@ const PTR_VRAM = 4;
 const PTR_PIXELS = 5;
 const PTR_STATE = 6;
 const PTR_SAVEDATA = 7;
+const PTR_EWRAM = 8;
+const PTR_IWRAM = 9;
+
+export const EWRAM_SIZE = 0x40000;
+export const IWRAM_SIZE = 0x8000;
+
+/** Estados guardados para voltar atrás: um a cada 4 frames, o bastante para cerca de 40 s. */
+const REWIND_STATES = 600;
+const REWIND_EVERY = 4;
 
 export interface CoreInfo {
   name: string;
@@ -42,6 +51,8 @@ export class Emulator {
   readonly snapshot: VideoSnapshot;
   /** Píxeis RGBA do frame 2D que corresponde ao instantâneo (só com capturePixels). */
   readonly pixels: Uint8Array<ArrayBufferLike>;
+  /** As duas RAM de trabalho no fim do frame do instantâneo (só com captureRam). */
+  readonly ram: { ewram: Uint8Array<ArrayBufferLike>; iwram: Uint8Array<ArrayBufferLike> };
   readonly info: CoreInfo;
 
   onSaveDataUpdated: (() => void) | null = null;
@@ -63,6 +74,10 @@ export class Emulator {
       vram16: new Uint16Array(buffer, vramPtr, VRAM_SIZE / 2),
     };
     this.pixels = new Uint8Array(buffer, mod._relevoPointer(PTR_PIXELS), 240 * 160 * 4);
+    this.ram = {
+      ewram: new Uint8Array(buffer, mod._relevoPointer(PTR_EWRAM), EWRAM_SIZE),
+      iwram: new Uint8Array(buffer, mod._relevoPointer(PTR_IWRAM), IWRAM_SIZE),
+    };
     this.scratchPtr = mod._malloc(8);
     this.info = {
       name: mod.version.projectName,
@@ -91,6 +106,8 @@ export class Emulator {
       autoSaveStateEnable: false,
       restoreAutoSaveStateOnLoad: false,
       rewindEnable: false,
+      rewindBufferCapacity: REWIND_STATES,
+      rewindBufferInterval: REWIND_EVERY,
       videoSync: false,
       audioSync: false,
       threadedVideo: false,
@@ -186,6 +203,26 @@ export class Emulator {
     this.mod.setVolume(Math.max(0, Math.min(1, volume)));
   }
 
+  /** Guarda estados à medida que se joga, para se poder voltar atrás. */
+  setRewindEnabled(enabled: boolean): void {
+    this.mod.setCoreSettings({ rewindEnable: enabled });
+  }
+
+  /** Enquanto estiver ligado, o jogo anda para trás. */
+  rewind(on: boolean): void {
+    if (this.loaded) this.mod.toggleRewind(on);
+  }
+
+  /**
+   * Batotas ativas, no formato de texto do mGBA. Substitui as anteriores.
+   * Devolve false se o core não as conseguir ler.
+   */
+  setCheats(text: string): boolean {
+    if (!this.loaded) return false;
+    if (text === '') return this.mod._relevoSetCheats(0, 0) >= 0;
+    return this.withBytes(new TextEncoder().encode(text), (ptr, size) => this.mod._relevoSetCheats(ptr, size) > 0);
+  }
+
   setSpeed(multiplier: number): void {
     this.mod.setFastForwardMultiplier(Math.max(1, Math.round(multiplier)));
   }
@@ -211,6 +248,15 @@ export class Emulator {
 
   setCapturePixels(enabled: boolean): void {
     this.mod._relevoSetCapturePixels(enabled ? 1 : 0);
+  }
+
+  setCaptureRam(enabled: boolean): void {
+    this.mod._relevoSetCaptureRam(enabled ? 1 : 0);
+  }
+
+  /** O instantâneo atual traz uma cópia da RAM? */
+  get hasRam(): boolean {
+    return this.mod._relevoSize(PTR_EWRAM) > 0;
   }
 
   frameCounter(): number {

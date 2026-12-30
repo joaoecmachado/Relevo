@@ -28,7 +28,7 @@ test.describe('vista 3D', () => {
     expect(s.roles).toEqual(['overlay', 'world', 'world', 'world']);
     await expect(page.locator('#screen3d')).toBeVisible();
     await page.waitForTimeout(1500); // deixa o 3D desenhar o frame parado
-    const relief = await page.locator('#stage').screenshot();
+    const relief = await page.locator('#screen2d').screenshot();
 
     // Menus e texto: ficam numa camada 2D por cima, com os píxeis exatos do jogo.
     const hud = await page.evaluate(() => {
@@ -53,7 +53,7 @@ test.describe('vista 3D', () => {
     await page.waitForFunction(() => !window.__relevo.status().showing3d);
     expect((await status(page)).view).toBe('2d');
     await expect(page.locator('#screen3d')).toBeHidden();
-    const flat = await page.locator('#stage').screenshot();
+    const flat = await page.locator('#screen2d').screenshot();
     const diff = await comparePng(page, flat, relief);
     expect(diff.changed, 'o diorama devia ser bem diferente do 2D').toBeGreaterThan(0.3);
     expect(diff.colors, 'o diorama não devia sair liso').toBeGreaterThan(400);
@@ -63,7 +63,7 @@ test.describe('vista 3D', () => {
     await expect(page.locator('#btn-3d')).toHaveAttribute('aria-pressed', 'true');
     await page.click('#btn-2d');
     await page.waitForFunction(() => !window.__relevo.status().showing3d);
-    const back = await page.locator('#stage').screenshot();
+    const back = await page.locator('#screen2d').screenshot();
     expect((await comparePng(page, flat, back)).changed, 'o 2D devia voltar tal como era').toBeLessThan(0.002);
     await page.click('#btn-3d');
     await page.waitForFunction(() => window.__relevo.status().showing3d);
@@ -177,7 +177,7 @@ test.describe('vista 3D', () => {
     await page.waitForFunction(() => window.__relevo.status().showing3d, null, { timeout: 60_000 });
     await expect(page.locator('#btn-3d')).toBeEnabled();
     await page.waitForTimeout(1500);
-    const shot = await page.locator('#stage').screenshot();
+    const shot = await page.locator('#screen2d').screenshot();
     expect((await comparePng(page, shot, shot)).colors, 'a maqueta refeita desenha-se').toBeGreaterThan(400);
     expect(errors).toEqual([]);
   });

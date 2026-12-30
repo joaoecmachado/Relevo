@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { bootRom, DEMO_ROM, openApp } from './helpers';
+import { bootRom, DEMO_ROM, openApp, openMenu } from './helpers';
 
 /**
  * O som: não há colunas nos testes, mas dá para confirmar que as amostras do
@@ -73,7 +73,7 @@ test('o som do jogo chega ao browser e obedece ao volume', async ({ page }) => {
   expect(loud, 'o aviso sonoro devia ouvir-se').toBeGreaterThan(0.02);
 
   // com o volume a zero, o mesmo aviso não produz sinal
-  await page.click('#btn-menu');
+  await openMenu(page, 'game');
   await page.locator('#set-volume').fill('0');
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);

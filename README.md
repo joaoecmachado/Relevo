@@ -19,9 +19,9 @@ bring your own ROM; it stays on your device.*
 
 ## Regras do projeto
 
-- **A ROM é tua e fica no teu dispositivo.** É lida para memória, nunca é
-  guardada nem enviada. O site é 100 % estático e a sua política de segurança
-  impede ligações a outros servidores.
+- **A ROM é tua e fica no teu dispositivo.** A biblioteca guarda os jogos na
+  memória do browser deste dispositivo; nunca são enviados. O site é 100 %
+  estático e a sua política de segurança impede ligações a outros servidores.
 - **Nada de terceiros no repositório, no site ou nas capturas**: nenhuma ROM,
   sprite, música ou marca. A única ROM aqui é a [demo](homebrew/), de primeira
   parte, e é só com ela que se desenvolve e testa.
@@ -30,12 +30,14 @@ bring your own ROM; it stays on your device.*
 
 ## Como se usa
 
-1. Abre o site e escolhe **Abrir ROM** (um ficheiro `.gba` teu) ou
-   **Experimentar a demo**.
+1. Abre o site e escolhe **Adicionar jogos** (ficheiros `.gba` ou `.zip` teus)
+   ou **Experimentar a demo**. No iPhone, junta-o primeiro ao ecrã principal
+   (Partilhar, Adicionar ao ecrã principal) para jogar em ecrã inteiro.
 2. **2D / 3D** alterna a vista (tecla `V`). Se o Relevo não reconhecer o ecrã,
    mostra o 2D original.
-3. No **Menu**: exportar e importar saves, qualidade e efeitos, volume,
-   botões no ecrã.
+3. No **Menu** (`Esc`): seis estados por jogo, saves `.sav` e `.relevo`,
+   filtros de imagem, velocidade, batotas, remendos IPS, UPS e BPS, teclas,
+   comando e a posição dos botões do ecrã.
 
 | | Teclado | Comando (disposição standard) |
 | --- | --- | --- |
@@ -45,7 +47,8 @@ bring your own ROM; it stays on your device.*
 | Start, Select | `Enter`, `Backspace` | Start, Select |
 | Alternar 2D e 3D | `V` | botão de cima |
 | Pausa | `P` | botão central |
-| Avanço rápido | `Espaço` (manter) | |
+| Avanço rápido, voltar atrás | `Espaço`, `R` (manter) | configurável |
+| Guardar e carregar o estado 1 | `F2`, `F4` | configurável |
 | Editar o perfil | `E` | |
 | Rodar a maqueta | arrastar no ecrã; roda do rato para aproximar | manípulo direito |
 
@@ -133,8 +136,9 @@ Os testes de ponta a ponta usam o Chromium do Playwright ou, com
 
 O site é publicado no GitHub Pages pelo GitHub Actions a cada alteração em
 `main`, depois de passarem os testes. Como o Pages não envia os cabeçalhos de
-isolamento entre origens de que a memória partilhada precisa, a página usa o
-`coi-serviceworker`.
+isolamento entre origens de que a memória partilhada precisa, um service
+worker próprio (`src/pwa/sw.js`) acrescenta-os e guarda o site para uso sem
+rede.
 
 ## Limites conhecidos
 

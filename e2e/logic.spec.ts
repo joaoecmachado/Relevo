@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { bootRom, DEMO_ROM, fingerprint, openApp, restartPaused, runFrames, tap } from './helpers';
+import { bootRom, DEMO_ROM, fingerprint, openApp, restartPaused, runFrames, tap, openMenu } from './helpers';
 
 /**
  * "Não alteres a lógica do jogo": o Relevo só lê a memória de vídeo. Aqui
@@ -59,7 +59,7 @@ test('a vista 3D, o editor e a câmara não mudam um único byte do jogo', async
   expect(again).toEqual(plain);
 
   await freshApp(page, '&view=3d');
-  const stage = page.locator('#stage');
+  const stage = page.locator('#screen2d');
   const relief = await play(page, async (step) => {
     const box = (await stage.boundingBox())!;
     if (step === 1) {
@@ -90,7 +90,7 @@ test('a vista 3D, o editor e a câmara não mudam um único byte do jogo', async
       // trocar de vista várias vezes e mudar a qualidade e os efeitos
       await page.keyboard.press('KeyV');
       await page.keyboard.press('KeyV');
-      await page.click('#btn-menu');
+      await openMenu(page, 'picture');
       await page.selectOption('#set-quality', 'low');
       await page.uncheck('#fx-shadows');
       await page.uncheck('#fx-dof');

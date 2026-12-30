@@ -24,7 +24,15 @@
  configure_file(${CMAKE_CURRENT_SOURCE_DIR}/mgba.d.ts ${CMAKE_CURRENT_BINARY_DIR}/${BINARY_NAME}.d.ts)
 --- a/src/platform/wasm/main.c
 +++ b/src/platform/wasm/main.c
-@@ -21,6 +21,11 @@
+@@ -6,6 +6,7 @@
+ #include "main.h"
+ 
+ #include <mgba-util/vfs.h>
++#include <mgba/core/cheats.h>
+ #include <mgba/core/core.h>
+ #include <mgba/core/serialize.h>
+ #include <mgba/core/version.h>
+@@ -21,6 +22,11 @@
  #include "draw-fps.h"
  #include "platform/sdl/sdl-audio.h"
  
@@ -36,7 +44,7 @@
  #include <SDL2/SDL.h>
  #include <SDL2/SDL_keyboard.h>
  #include <emscripten.h>
-@@ -206,6 +211,9 @@
+@@ -206,6 +212,9 @@
  
  static CallbackStorage callbackStorage;
  
@@ -46,7 +54,7 @@
  // Macro to create wrapper functions, necessary as some core callbacks want to access
  // things like the file system on the CPU thread, which can only be done on the main thread.
  #ifndef DISABLE_THREADING
-@@ -743,6 +751,7 @@
+@@ -743,6 +752,7 @@
  	renderer->core->setAudioBufferSize(renderer->core, renderer->audio.samples);
  
  	renderer->core->reset(renderer->core);
@@ -54,7 +62,7 @@
  
  	unsigned w, h;
  	renderer->core->currentVideoSize(renderer->core, &w, &h);
-@@ -1057,6 +1066,7 @@
+@@ -1057,6 +1067,7 @@
  			mCoreThreadAddCoreCallbacks(renderer->thread);
  #endif
  
@@ -62,7 +70,7 @@
  		renderer->core->addCoreCallbacks(renderer->core, &callbacks);
  	}
  }
-@@ -1216,6 +1226,293 @@
+@@ -1216,6 +1227,325 @@
  }
  
  /*
@@ -341,6 +349,38 @@
 +	sync->videoFrameWait = videoFrameWait;
 +	sync->audioWait = audioWait;
 +#endif
++	endCoreAccess();
++	return count;
++}
++
++// Replaces the active cheats with the ones in an mGBA .cheats text. Undoes
++// what the previous ones had patched into the ROM. Returns how many sets are
++// loaded, or -1 when the text could not be read.
++EMSCRIPTEN_KEEPALIVE int relevoSetCheats(const void* text, uint32_t size) {
++	if (!beginCoreAccess()) {
++		return -1;
++	}
++	int count = -1;
++	struct mCheatDevice* device = renderer->core->cheatDevice(renderer->core);
++	if (device) {
++		device->autosave = false;
++		while (mCheatSetsSize(&device->cheats)) {
++			struct mCheatSet* set = *mCheatSetsGetPointer(&device->cheats, mCheatSetsSize(&device->cheats) - 1);
++			mCheatRemoveSet(device, set);
++			mCheatSetDeinit(set);
++		}
++		bool ok = true;
++		if (size) {
++			struct VFile* vf = VFileFromConstMemory(text, size);
++			ok = vf && mCheatParseFile(device, vf);
++			if (vf) {
++				vf->close(vf);
++			}
++		}
++		if (ok) {
++			count = (int) mCheatSetsSize(&device->cheats);
++		}
++	}
 +	endCoreAccess();
 +	return count;
 +}

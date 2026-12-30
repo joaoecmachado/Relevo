@@ -1,44 +1,57 @@
 /**
- * A aplicação: liga o emulador, as vistas 2D e 3D, os saves, o editor de
- * perfis e os controlos.
+ * A aplicação: biblioteca, emulador, vistas 2D e 3D, saves, menu e controlos.
  */
 import { Emulator } from './core/emulator';
 import type { Button } from './core/emulator';
 import { Editor } from './editor/editor';
 import { language, localizeDocument, t } from './i18n';
+import { isButton } from './input/actions';
+import type { Action } from './input/actions';
 import { GamepadInput } from './input/gamepad';
 import { installKeyboard } from './input/keyboard';
 import { InputMixer } from './input/mixer';
-import { installTouchPad } from './input/touch';
+import { installHoldButton, installTouchPad } from './input/touch';
+import { addGame, addPatched, extractPatch, extractRom, MAX_ROM_BYTES, readHeader } from './library/library';
+import { PatchError } from './library/patch';
 import { FrameDecoder } from './ppu/frame';
 import type { LayerPick } from './ppu/frame';
 import { SCREEN_H, SCREEN_W } from './ppu/snapshot';
 import { Diorama } from './render3d/diorama';
 import { BundleError, bundleFileName, decodeBundle, encodeBundle } from './saves/bundle';
-import { store } from './saves/store';
+import { askToPersist, store } from './saves/store';
+import type { Cheat, GameRecord, SlotRecord } from './saves/store';
 import { analyzeFrame, isUiSprite, newAnalysis } from './scene/analysis';
 import { builtinProfile } from './scene/builtin';
 import { Profile, ProfileError } from './scene/profile';
 import { defaultSettings, loadSettings, saveSettings } from './settings';
-import type { CameraChoice, Quality, Settings } from './settings';
+import type { CameraChoice, Filter, Quality, Settings } from './settings';
 import { sha256Hex } from './shared/hash';
 import { confirmDialog } from './ui/confirm';
-import { byId, downloadBytes, pickFile, readFileBytes, setPressed } from './ui/dom';
+import { byId, fileStem, pickFile, pickFiles, readFileBytes, saveFile, setPressed } from './ui/dom';
+import { installPadEditor, isCoarse, isIos, isStandalone, layoutPlayer, orientation, placeControl } from './ui/layout';
+import { LibraryView } from './ui/library-view';
+import { Menu } from './ui/menu';
 import { toast } from './ui/toast';
 
-export const APP_VERSION = '0.1.0';
-const MAX_ROM_BYTES = 32 * 1024 * 1024;
+export const APP_VERSION = '0.2.0';
 const AUTOSAVE_MS = 15_000;
 const DEMO_URL = './demo/relevo-demo.gba';
 
 interface Session {
   romSha256: string;
   romSize: number;
+  title: string;
   profile: Profile;
   /** Número de série do instantâneo que existia antes de o jogo arrancar. */
   staleSerial: number;
   pendingState: Uint8Array | null;
   profileSavedRevision: number;
+  /** Ficha na biblioteca; null nos jogos abertos sem lá entrarem. */
+  game: GameRecord | null;
+  cheats: Cheat[];
+  /** Estado de antes do último carregamento, para o poder desfazer. */
+  undo: Uint8Array | null;
+  countedAt: number;
 }
 
 type FixedQuality = Exclude<Quality, 'auto'>;
@@ -58,11 +71,11 @@ function hasWebgl2(): boolean {
 export class App {
   private readonly root = byId('app');
   private readonly stage = byId('stage');
-  private readonly stageFrame = byId('stage-frame');
   private readonly screen2d = byId<HTMLCanvasElement>('screen2d');
   private readonly screen3d = byId<HTMLCanvasElement>('screen3d');
   private readonly hudCanvas = byId<HTMLCanvasElement>('hud');
   private readonly statusEl = byId('status');
+  private readonly badge = byId('badge');
 
   private emulator: Emulator | null = null;
   private emulatorPromise: Promise<Emulator> | null = null;
@@ -72,6 +85,8 @@ export class App {
   private readonly analysis = newAnalysis();
   private diorama: Diorama | null = null;
   private editor!: Editor;
+  private menu!: Menu;
+  private library!: LibraryView;
   private mixer!: InputMixer;
   private gamepad!: GamepadInput;
 
@@ -84,9 +99,15 @@ export class App {
   private recognizedStreak = 0;
   private unrecognizedStreak = 0;
   private showing3d = false;
-  private fastForward = false;
+  private fast = false;
+  private rewinding = false;
+  private padEditing = false;
+  private syncFastButton: (on: boolean) => void = () => undefined;
+  private syncRewindButton: (on: boolean) => void = () => undefined;
+  /** O jogo foi posto em pausa pela app (menu aberto, página escondida) e volta sozinho. */
+  private autoPaused = false;
   /** Em ecrãs de toque começa-se por baixo: sobe sozinha se houver folga. */
-  private autoQuality: FixedQuality = window.matchMedia('(pointer: coarse)').matches ? 'medium' : 'high';
+  private autoQuality: FixedQuality = isCoarse() ? 'medium' : 'high';
   /** Médias móveis do trabalho por frame no processador, em milissegundos. */
   private readonly perf = { decode: 0, scene: 0, draw: 0 };
   private slowFrames = 0;
@@ -98,6 +119,7 @@ export class App {
   private statusKey = '';
   private cartSaveTimer = 0;
   private autosaveBusy = false;
+  private wakeLock: { release(): Promise<void> } | null = null;
 
   async start(): Promise<void> {
     localizeDocument();
@@ -109,7 +131,13 @@ export class App {
     // e ?camera=follow|model, a câmara
     const forcedCamera = query.get('camera');
     if (forcedCamera === 'follow' || forcedCamera === 'model') this.settings.camera = forcedCamera;
-    this.drawRulers();
+    try {
+      // no iPhone, sem isto o som do jogo cala-se com o botão de silêncio
+      const audio = (navigator as { audioSession?: { type: string } }).audioSession;
+      if (audio) audio.type = 'playback';
+    } catch {
+      /* browser sem audioSession */
+    }
     this.mixer = new InputMixer({
       press: (b) => this.emulator?.press(b),
       release: (b) => this.emulator?.release(b),
@@ -122,7 +150,7 @@ export class App {
       onChange: () => this.onProfileChanged(),
       onOpenChange: (open) => this.onEditorToggled(open),
       reanalyze: () => this.reanalyze(),
-      exportProfile: () => this.exportProfile(),
+      exportProfile: () => void this.exportProfile(),
       importProfile: () => void this.importProfile(),
       diorama: () => (this.showing3d ? this.diorama : null),
       pause: () => {
@@ -140,6 +168,24 @@ export class App {
     this.webgl2 = hasWebgl2();
     this.diorama = this.webgl2 ? Diorama.create(this.screen3d) : null;
     this.diorama?.setCamera(this.settings.camera);
+    this.library = new LibraryView({
+      open: (game) => void this.openGame(game),
+      changed: () => undefined,
+    });
+    this.menu = new Menu({
+      settings: () => this.settings,
+      saveSettings: () => saveSettings(this.settings),
+      hasGame: () => this.emulator?.hasGame ?? false,
+      slots: () => store.getSlots(this.session!.romSha256),
+      saveSlot: (slot) => this.saveSlot(slot, true),
+      loadSlot: (slot) => this.loadSlot(slot),
+      cheats: () => this.session?.cheats ?? [],
+      setCheats: (cheats) => this.setCheats(cheats),
+      report: () => this.report(),
+      storageLine: () => this.storageLine(),
+      onOpen: () => this.autoPause(),
+      onClose: () => this.autoResume(),
+    });
     this.wireUi();
     this.watchGraphicsContexts();
     this.applySettingsToUi();
@@ -148,12 +194,14 @@ export class App {
     if (!this.webgl2) {
       // Sem WebGL 2 nem o core consegue desenhar o seu 2D: diz-se logo, em vez de falhar ao abrir uma ROM.
       byId('empty-body').textContent = t('empty.noWebgl');
-      for (const id of ['btn-open', 'btn-demo', 'm-open', 'm-demo']) byId<HTMLButtonElement>(id).disabled = true;
+      for (const id of ['btn-open', 'btn-demo']) byId<HTMLButtonElement>(id).disabled = true;
     }
-    new ResizeObserver(() => this.layoutStage()).observe(byId('mat'));
+    byId('install-hint').hidden = !(isIos() && !isStandalone());
+    new ResizeObserver(() => this.layoutStage()).observe(byId('player'));
     window.addEventListener('resize', () => this.layoutStage());
 
     this.installTestHooks();
+    void this.library.refresh();
     requestAnimationFrame((now) => this.tick(now));
     if (!this.webgl2) {
       // nada para preparar: sem WebGL 2 o emulador não chega a arrancar
@@ -176,6 +224,8 @@ export class App {
       this.emulator = emulator;
       emulator.onSaveDataUpdated = () => this.scheduleCartSave();
       emulator.onCrash = () => toast(t('toast.crash'), { kind: 'error' });
+      // os píxeis de cada frame servem as miniaturas e as capturas em 2D
+      emulator.setCapturePixels(true);
       byId('about-line').textContent = t('about.line', {
         v: APP_VERSION,
         core: `${emulator.info.name} ${emulator.info.version}`,
@@ -188,7 +238,7 @@ export class App {
   private reportCoreFailure(error: unknown): void {
     this.emulatorPromise = null;
     if (error instanceof Error && error.message === 'not-isolated') {
-      // O coi-serviceworker recarrega a página logo que fica ativo; se nem
+      // O service worker recarrega a página logo que fica ativo; se nem
       // service workers houver, não há como ter memória partilhada.
       const canIsolate = 'serviceWorker' in navigator && window.isSecureContext;
       toast(t(canIsolate ? 'toast.isolation' : 'toast.noIsolation'), { kind: canIsolate ? 'info' : 'error', duration: 15000 });
@@ -198,7 +248,8 @@ export class App {
     toast(t('toast.coreFailed'), { kind: 'error' });
   }
 
-  async openRom(rom: Uint8Array, options: { resume?: boolean } = {}): Promise<boolean> {
+  /** Arranca uma ROM. `game` é a sua ficha na biblioteca, se lá estiver. */
+  async openRom(rom: Uint8Array, options: { resume?: boolean; game?: GameRecord } = {}): Promise<boolean> {
     if (rom.length < 0xc0 || rom.length > MAX_ROM_BYTES) {
       toast(t(rom.length > MAX_ROM_BYTES ? 'toast.romTooBig' : 'toast.romInvalid'), { kind: 'error' });
       return false;
@@ -216,15 +267,18 @@ export class App {
     }
     await this.autosave();
     this.editor.close();
+    this.menu.close();
     this.mixer.releaseAll();
 
     const sha = await sha256Hex(rom);
     const saved = await store.getAutosave(sha).catch(() => undefined);
+    const cheats = await store.getCheats(sha).catch(() => []);
     const staleSerial = emulator.takeSnapshot();
+    emulator.setRewindEnabled(this.settings.rewind);
     if (!emulator.loadRom(rom, saved?.cart ?? null)) {
       this.session = null;
       this.root.dataset.game = 'none';
-      this.refreshButtons();
+      this.showScreen('library');
       toast(t('toast.romInvalid'), { kind: 'error' });
       return false;
     }
@@ -233,22 +287,32 @@ export class App {
     this.session = {
       romSha256: sha,
       romSize: rom.length,
+      title: options.game?.title ?? readHeader(rom)?.title ?? '',
       profile,
       staleSerial,
       pendingState: resume,
       profileSavedRevision: profile.revision,
+      game: options.game ?? null,
+      cheats,
+      undo: null,
+      countedAt: Date.now(),
     };
     this.lastSerial = staleSerial;
     this.recognizedStreak = 0;
     this.unrecognizedStreak = 0;
     this.frame.wholeMap = profile.settings.fullMap ?? false;
     this.root.dataset.game = 'running';
+    byId('game-title').textContent = this.session.title;
+    byId('m-undo-load').hidden = true;
+    this.autoPaused = false;
+    this.setFast(false);
+    this.applyCheats();
     emulator.setVolume(this.settings.volume);
     emulator.resumeAudio();
     this.applySun();
+    this.showScreen('play');
     this.refreshButtons();
     this.editor.onSessionChanged();
-    toast(t('toast.romLoaded'));
     return true;
   }
 
@@ -269,7 +333,32 @@ export class App {
     return builtinProfile(sha) ?? new Profile(sha);
   }
 
+  // ----------------------------------------------------------- biblioteca
+
+  private showScreen(screen: 'library' | 'play'): void {
+    this.root.dataset.screen = screen;
+    if (screen === 'play') {
+      this.layoutStage();
+      void this.keepAwake();
+    } else {
+      void this.wakeLock?.release().catch(() => undefined);
+      this.wakeLock = null;
+    }
+  }
+
+  private async openGame(game: GameRecord): Promise<void> {
+    // o som só pode arrancar dentro do toque que abriu o jogo
+    this.emulator?.resumeAudio();
+    const rom = await store.getRom(game.sha256).catch(() => undefined);
+    if (!rom) {
+      toast(t('toast.romMissing'), { kind: 'error' });
+      return;
+    }
+    await this.openRom(rom, { game });
+  }
+
   private async openDemo(): Promise<void> {
+    this.emulator?.resumeAudio();
     try {
       const response = await fetch(DEMO_URL);
       if (!response.ok) throw new Error(String(response.status));
@@ -280,26 +369,147 @@ export class App {
     }
   }
 
-  private async openRomFile(file: Blob): Promise<void> {
-    if (file.size > MAX_ROM_BYTES) {
-      toast(t('toast.romTooBig'), { kind: 'error' });
-      return;
+  /** Junta ficheiros à biblioteca. Um só ficheiro abre logo a seguir. */
+  private async addFiles(files: File[]): Promise<void> {
+    let last: GameRecord | null = null;
+    let added = 0;
+    for (const file of files) {
+      try {
+        if (file.size > MAX_ROM_BYTES * 2) throw new Error('demasiado grande');
+        const picked = await extractRom(file.name, await readFileBytes(file));
+        if (!picked) throw new Error('não é um jogo');
+        last = await addGame(picked);
+        added++;
+      } catch (error) {
+        const full = (error as DOMException).name === 'QuotaExceededError';
+        toast(full ? t('toast.storageFull') : t('toast.notAdded', { name: file.name }), { kind: 'error' });
+        if (full) break;
+      }
     }
-    await this.openRom(await readFileBytes(file));
+    if (added === 0) return;
+    void askToPersist();
+    await this.library.refresh();
+    if (added === 1 && files.length === 1 && last) await this.openGame(last);
+    else toast(t('toast.added', { n: this.library.games.length }));
   }
+
+  /** Sai do jogo: guarda, desliga o core e mostra a biblioteca. */
+  private async leaveGame(): Promise<void> {
+    this.menu.close();
+    this.editor.close();
+    this.setPadEditing(false);
+    await this.autosave();
+    this.mixer.releaseAll();
+    this.setFast(false);
+    this.setRewinding(false);
+    this.show3d(false);
+    this.emulator?.unload();
+    this.session = null;
+    this.root.dataset.game = 'none';
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    this.showScreen('library');
+    this.refreshButtons();
+    await this.library.refresh();
+  }
+
+  private async applyPatchFile(): Promise<void> {
+    const game = this.session?.game;
+    if (!game) return;
+    const file = await pickFile(byId<HTMLInputElement>('file-patch'));
+    if (!file) return;
+    try {
+      const patch = await extractPatch(file.name, await readFileBytes(file));
+      if (!patch) throw new PatchError('format');
+      const made = await addPatched(game, patch);
+      await this.leaveGame();
+      toast(t('toast.addedOne', { name: made.title }));
+    } catch (error) {
+      const code = error instanceof PatchError ? error.code : 'corrupt';
+      toast(t(code === 'format' ? 'toast.patchBad' : code === 'wrong-rom' ? 'toast.patchWrongRom' : 'toast.patchCorrupt'), { kind: 'error' });
+    }
+  }
+
+  private async storageLine(): Promise<string> {
+    const games = await store.listGames().catch(() => []);
+    let usage = games.reduce((n, g) => n + g.size, 0);
+    let safe = false;
+    try {
+      usage = (await navigator.storage?.estimate?.())?.usage ?? usage;
+      safe = (await navigator.storage?.persisted?.()) ?? false;
+    } catch {
+      /* sem StorageManager */
+    }
+    return `${t('menu.storage', { n: games.length, mb: (usage / 1048576).toFixed(0) })} ${t(safe ? 'menu.storageSafe' : 'menu.storageUnsafe')}`;
+  }
+
+  // ------------------------------------------------------- pausa e ritmo
 
   private togglePause(): void {
     const emulator = this.emulator;
     if (!emulator?.hasGame) return;
     if (emulator.paused) emulator.resume();
     else emulator.pause();
+    this.autoPaused = false;
     this.refreshButtons();
   }
 
-  private setFastForward(on: boolean): void {
-    if (this.fastForward === on) return;
-    this.fastForward = on;
-    this.emulator?.setSpeed(on ? 3 : 1);
+  private autoPause(): void {
+    this.mixer.releaseAll();
+    this.setRewinding(false);
+    const emulator = this.emulator;
+    if (!emulator?.hasGame || emulator.paused) return;
+    emulator.pause();
+    this.autoPaused = true;
+    this.refreshButtons();
+  }
+
+  private autoResume(): void {
+    if (!this.autoPaused || document.hidden || this.menu.isOpen) return;
+    this.autoPaused = false;
+    this.emulator?.resume();
+    this.emulator?.resumeAudio();
+    this.refreshButtons();
+  }
+
+  private setFast(on: boolean): void {
+    this.fast = on;
+    this.emulator?.setSpeed(on ? this.settings.speed : 1);
+    this.syncFastButton(on);
+    this.updateBadge();
+  }
+
+  private setRewinding(on: boolean): void {
+    if (this.rewinding === on) return;
+    if (on && !this.settings.rewind) {
+      toast(t('toast.rewindOff'));
+      this.syncRewindButton(false);
+      return;
+    }
+    this.rewinding = on;
+    this.emulator?.rewind(on);
+    this.syncRewindButton(on);
+    this.updateBadge();
+  }
+
+  private updateBadge(): void {
+    const text = this.rewinding ? t('badge.rewind') : this.fast ? t('badge.fast', { n: this.settings.speed }) : '';
+    this.badge.hidden = text === '';
+    this.badge.textContent = text;
+  }
+
+  /** O ecrã do telemóvel não se apaga a meio do jogo (há jogos que se ficam a ler). */
+  private async keepAwake(): Promise<void> {
+    try {
+      const lock = (navigator as { wakeLock?: { request(type: 'screen'): Promise<{ release(): Promise<void> }> } }).wakeLock;
+      this.wakeLock = lock ? await lock.request('screen') : null;
+    } catch {
+      this.wakeLock = null;
+    }
+  }
+
+  private toggleFullscreen(): void {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    else void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => undefined);
   }
 
   // ---------------------------------------------------------------- saves
@@ -322,7 +532,7 @@ export class App {
   private async exportSave(): Promise<void> {
     const bytes = await this.exportSaveBytes();
     if (!bytes || !this.session) return;
-    downloadBytes(bytes, bundleFileName(this.session.romSha256), 'application/octet-stream');
+    await saveFile(bytes, bundleFileName(this.session.romSha256), 'application/octet-stream');
     toast(t('toast.saveExported'));
   }
 
@@ -380,6 +590,132 @@ export class App {
     if (file) await this.importSaveBytes(await readFileBytes(file));
   }
 
+  /** O save do cartucho, tal como os outros emuladores o guardam. */
+  private async exportSav(): Promise<void> {
+    const cart = this.emulator?.getCartSave();
+    if (!cart) {
+      toast(t('toast.savNone'));
+      return;
+    }
+    await saveFile(cart, `${fileStem(this.session!.title)}.sav`, 'application/octet-stream');
+    toast(t('toast.savExported'));
+  }
+
+  private async importSav(): Promise<void> {
+    const file = await pickFile(byId<HTMLInputElement>('file-save'));
+    if (!file) return;
+    const ok = await confirmDialog(t('confirm.sav.title'), t('confirm.sav.body'), t('confirm.sav.ok'));
+    if (ok) this.importSavBytes(await readFileBytes(file));
+  }
+
+  importSavBytes(bytes: Uint8Array): boolean {
+    const { emulator } = this;
+    if (!emulator?.hasGame) return false;
+    // tamanhos de EEPROM, SRAM e Flash; alguns programas juntam uns bytes de relógio no fim
+    const size = [0x20000, 0x10000, 0x8000, 0x2000, 0x200].find((n) => bytes.length >= n && bytes.length <= n + 64);
+    if (!size || !emulator.setCartSave(bytes.subarray(0, size))) {
+      toast(t('toast.savBad'), { kind: 'error' });
+      return false;
+    }
+    emulator.reset();
+    toast(t('toast.savImported'));
+    void this.autosave();
+    return true;
+  }
+
+  // --------------------------------------------------------------- estados
+
+  private async saveSlot(slot: number, ask: boolean): Promise<void> {
+    const { emulator, session } = this;
+    if (!emulator?.hasGame || !session) return;
+    const state = emulator.saveState();
+    if (!state) return;
+    if (ask) {
+      const slots = await store.getSlots(session.romSha256).catch(() => []);
+      if (slots[slot] && !(await confirmDialog(t('confirm.overwrite.title', { n: slot + 1 }), t('confirm.overwrite.body'), t('confirm.overwrite.ok')))) return;
+    }
+    const record: SlotRecord = { romSha256: session.romSha256, slot, savedAt: Date.now(), state, thumb: await this.picture2d() };
+    try {
+      await store.putSlot(record);
+      toast(t('toast.saved', { n: slot + 1 }));
+    } catch {
+      toast(t('toast.slotFailed'), { kind: 'error' });
+    }
+  }
+
+  private async loadSlot(slot: number): Promise<void> {
+    const { emulator, session } = this;
+    if (!emulator?.hasGame || !session) return;
+    const record = (await store.getSlots(session.romSha256).catch(() => []))[slot];
+    if (!record) {
+      toast(t('toast.slotEmpty', { n: slot + 1 }));
+      return;
+    }
+    const before = emulator.saveState();
+    if (!emulator.loadState(record.state)) {
+      toast(t('toast.saveFailed'), { kind: 'error' });
+      return;
+    }
+    session.undo = before;
+    byId('m-undo-load').hidden = !before;
+    if (emulator.paused) emulator.takeSnapshotNow();
+    this.menu.close();
+    toast(t('toast.loaded', { n: slot + 1 }));
+  }
+
+  private undoLoad(): void {
+    const { emulator, session } = this;
+    if (!emulator?.hasGame || !session?.undo) return;
+    emulator.loadState(session.undo);
+    session.undo = null;
+    byId('m-undo-load').hidden = true;
+    if (emulator.paused) emulator.takeSnapshotNow();
+    this.menu.close();
+  }
+
+  /** A imagem 2D do último frame, como PNG. */
+  private picture2d(): Promise<Blob | null> {
+    const { emulator } = this;
+    if (!emulator) return Promise.resolve(null);
+    const canvas = document.createElement('canvas');
+    canvas.width = SCREEN_W;
+    canvas.height = SCREEN_H;
+    const ctx = canvas.getContext('2d')!;
+    const image = ctx.createImageData(SCREEN_W, SCREEN_H);
+    const from = emulator.pixels;
+    for (let i = 0; i < image.data.length; i += 4) {
+      image.data[i] = from[i]!;
+      image.data[i + 1] = from[i + 1]!;
+      image.data[i + 2] = from[i + 2]!;
+      image.data[i + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+    return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  }
+
+  /** Uma captura do que se está a ver: em 3D, a cena com os menus por cima. */
+  private async screenshot(): Promise<void> {
+    const { session } = this;
+    if (!session) return;
+    let blob: Blob | null;
+    if (this.showing3d && this.diorama) {
+      this.diorama.render(performance.now());
+      const source = this.screen3d;
+      const canvas = document.createElement('canvas');
+      canvas.width = source.width;
+      canvas.height = source.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(source, 0, 0);
+      const w = Math.min(canvas.width, canvas.height * 1.5);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(this.hudCanvas, (canvas.width - w) / 2, (canvas.height - w / 1.5) / 2, w, w / 1.5);
+      blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    } else {
+      blob = await this.picture2d();
+    }
+    if (blob) await saveFile(blob, `${fileStem(session.title)} ${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`, 'image/png');
+  }
+
   /** Grava em IndexedDB o estado e o save do cartucho da ROM aberta. */
   async autosave(): Promise<void> {
     const { emulator, session } = this;
@@ -395,6 +731,15 @@ export class App {
         state: emulator.saveState(),
         cart: emulator.getCartSave(),
       });
+      if (session.game) {
+        const now = Date.now();
+        // só conta tempo recente: a página pode ter estado suspensa
+        if (!emulator.paused) session.game.seconds += Math.min(60, (now - session.countedAt) / 1000);
+        session.countedAt = now;
+        session.game.playedAt = now;
+        session.game.thumb = await this.picture2d();
+        await store.putGame(session.game);
+      }
     } catch (error) {
       console.warn('autosave falhou', error);
     } finally {
@@ -405,6 +750,30 @@ export class App {
   private scheduleCartSave(): void {
     clearTimeout(this.cartSaveTimer);
     this.cartSaveTimer = window.setTimeout(() => void this.autosave(), 700);
+  }
+
+  // --------------------------------------------------------------- batotas
+
+  /** Troca as batotas do jogo. Devolve false se alguma tiver um formato desconhecido. */
+  private setCheats(cheats: Cheat[]): boolean {
+    const { session } = this;
+    if (!session) return false;
+    if (cheats.some((c) => c.code.split('\n').some((line) => !/^[0-9A-F]{8} ?[0-9A-F]{4}(?:[0-9A-F]{4})?$/.test(line)))) {
+      toast(t('cheats.bad'), { kind: 'error' });
+      return false;
+    }
+    session.cheats = cheats;
+    void store.putCheats(session.romSha256, cheats).catch(() => undefined);
+    this.applyCheats();
+    return true;
+  }
+
+  private applyCheats(): void {
+    const text = (this.session?.cheats ?? [])
+      .filter((c) => c.enabled)
+      .map((c) => `# ${c.name.replace(/\s+/g, ' ')}\n${c.code}\n`)
+      .join('');
+    if (!this.emulator?.setCheats(text) && text) toast(t('cheats.bad'), { kind: 'error' });
   }
 
   // --------------------------------------------------------------- perfis
@@ -422,11 +791,11 @@ export class App {
     }
   }
 
-  private exportProfile(): void {
+  private async exportProfile(): Promise<void> {
     const session = this.session;
     if (!session) return;
     const json = JSON.stringify(session.profile.toJSON(), null, 1);
-    downloadBytes(json, `relevo-perfil-${session.romSha256.slice(0, 8)}.json`, 'application/json');
+    await saveFile(json, `relevo-perfil-${session.romSha256.slice(0, 8)}.json`, 'application/json');
     toast(t('toast.profileExported'));
   }
 
@@ -528,6 +897,14 @@ export class App {
     this.hudCanvas.hidden = !show;
     this.stillShown = false;
     this.root.dataset.view = show ? '3d' : '2d';
+    this.applyFilter();
+  }
+
+  private applyFilter(): void {
+    const { filter, colors } = this.settings;
+    this.stage.dataset.filter = filter;
+    this.stage.dataset.colors = String(colors);
+    byId('lcd').hidden = filter !== 'lcd' || this.showing3d;
   }
 
   /**
@@ -620,35 +997,35 @@ export class App {
     this.hudCtx.putImageData(this.hudImage, 0, 0);
   }
 
-  /** Números das réguas: colunas e linhas de tiles do ecrã do jogo (30 por 20). */
-  private drawRulers(): void {
-    const make = (host: HTMLElement, count: number, axis: 'left' | 'top') => {
-      for (let n = 0; n < count; n += 5) {
-        const label = document.createElement('span');
-        label.textContent = String(n);
-        label.style[axis] = `${(n / count) * 100}%`;
-        host.append(label);
-      }
-    };
-    make(byId('ruler-x'), 30, 'left');
-    make(byId('ruler-y'), 20, 'top');
+  private layoutStage(): void {
+    if (this.root.dataset.screen !== 'play') return;
+    const padVisible = !byId('pad').hidden;
+    const layout = layoutPlayer({ padVisible, integer: this.settings.integer, fill: false });
+    const dpr = window.devicePixelRatio || 1;
+    this.diorama?.resize(layout.w, layout.h, dpr);
+    this.applyPadLayout();
+    this.editor?.onResize();
   }
 
-  private layoutStage(): void {
-    const mat = byId('mat');
-    const bench = this.stageFrame.parentElement!;
-    const padTop = 14;
-    const availW = bench.clientWidth - padTop;
-    const matStyle = getComputedStyle(mat);
-    const availH = mat.clientHeight - parseFloat(matStyle.paddingTop) - parseFloat(matStyle.paddingBottom) - padTop - 34;
-    let width = Math.max(240, Math.min(availW, availH > 160 ? availH * 1.5 : availW));
-    // escala inteira em píxeis do dispositivo quando isso custa pouco espaço
-    const dpr = window.devicePixelRatio || 1;
-    const snapped = (Math.floor((width * dpr) / SCREEN_W) * SCREEN_W) / dpr;
-    if (snapped >= width * 0.86) width = snapped;
-    this.stageFrame.style.setProperty('--stage-w', `${Math.round(width + padTop)}px`);
-    this.diorama?.resize(width, (width * 2) / 3, dpr);
-    this.editor?.onResize();
+  private applyPadLayout(): void {
+    const pad = byId('pad');
+    const { padSize, padOpacity, padLayout } = this.settings;
+    pad.style.setProperty('--pad-scale', String(padSize / 100));
+    pad.style.setProperty('--pad-opacity', String(padOpacity / 100));
+    const places = padLayout[orientation()] ?? {};
+    for (const el of pad.querySelectorAll<HTMLElement>('[data-ctl]')) {
+      const [dx, dy] = places[el.dataset.ctl!] ?? [0, 0];
+      placeControl(el, dx, dy);
+    }
+  }
+
+  private setPadEditing(on: boolean): void {
+    if (this.padEditing === on) return;
+    this.padEditing = on;
+    this.root.dataset.padEditing = String(on);
+    byId('pad-edit').hidden = !on;
+    if (on) this.autoPause();
+    else this.autoResume();
   }
 
   // ------------------------------------------------------------------ ciclo
@@ -757,8 +1134,7 @@ export class App {
   // ----------------------------------------------------------------- estado
 
   private setStatus(key: 'status.preparing' | 'status.ready' | 'status.noWebgl'): void {
-    this.statusEl.textContent = t(key);
-    this.statusKey = key;
+    byId('lib-status').textContent = t(key);
   }
 
   private updateStatus(): void {
@@ -766,7 +1142,7 @@ export class App {
     if (!emulator?.hasGame || !session) return;
     const parts: string[] = [this.showing3d ? '3D' : '2D'];
     if (emulator.paused) parts.push('paused');
-    if (this.fastForward) parts.push('fast');
+    if (this.fast) parts.push('fast');
     let note = '';
     if (this.settings.view === '3d' && !this.showing3d && this.unrecognizedStreak >= 2) {
       note = this.analysis.reason === 'bitmap-mode' || this.analysis.reason === 'blank' ? 'bitmap' : 'unrecognized';
@@ -800,7 +1176,7 @@ export class App {
       el.append(button);
     }
     if (emulator.paused) add(t('status.paused'));
-    if (this.fastForward) add(t('status.fast'));
+    if (this.fast) add(t('status.fast'));
     if (fpsText) add(t('status.fps', { n: fpsText }));
     if (quality) add(t('status.quality', { q: t(`quality.${quality}`).toLowerCase() }));
     if (note) {
@@ -817,20 +1193,36 @@ export class App {
 
   private refreshButtons(): void {
     const hasGame = this.emulator?.hasGame ?? false;
-    setPressed(byId('btn-2d'), this.settings.view === '2d');
-    setPressed(byId('btn-3d'), this.settings.view === '3d');
-    byId<HTMLButtonElement>('btn-3d').disabled = !this.diorama;
+    const is3d = this.settings.view === '3d';
+    for (const id of ['btn-2d', 'm-2d']) setPressed(byId(id), !is3d);
+    for (const id of ['btn-3d', 'm-3d']) {
+      setPressed(byId(id), is3d);
+      byId<HTMLButtonElement>(id).disabled = !this.diorama;
+    }
     const pause = byId<HTMLButtonElement>('btn-pause');
     pause.disabled = !hasGame;
-    pause.textContent = t(this.emulator?.paused ? 'action.resume' : 'action.pause');
-    for (const id of ['m-reset', 'm-export', 'm-import', 'm-editor']) {
-      byId<HTMLButtonElement>(id).disabled = !hasGame;
-    }
+    pause.textContent = t(this.emulator?.paused && !this.autoPaused ? 'action.resume' : 'action.pause');
+    byId<HTMLButtonElement>('m-patch').disabled = !this.session?.game;
+    byId('btn-fullscreen').hidden = !document.documentElement.requestFullscreen;
   }
 
   private onEditorToggled(open: boolean): void {
     this.root.dataset.editing = open ? 'true' : 'false';
     this.layoutStage();
+  }
+
+  /** O que a app reconheceu, para quem quiser dar conta de um problema. Só números. */
+  report(): string {
+    const lines: string[] = [`Relevo ${APP_VERSION}`, navigator.userAgent];
+    const { session } = this;
+    lines.push(`${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio}, webgl2 ${this.webgl2}, 3d ${this.showing3d}`);
+    if (session) {
+      lines.push(`rom ${session.romSha256.slice(0, 16)} (${session.romSize} bytes) ${session.game ? `${session.game.code} r${session.game.revision}` : ''}`);
+      lines.push(`${this.analysis.recognized ? 'reconhecido' : this.analysis.reason}, camadas ${this.analysis.roles.join(' ')}, perfil ${session.profile.size}`);
+    }
+    const perf = { ...this.perf, fps: this.fps, quality: this.settings.quality, auto: this.autoQuality };
+    lines.push(JSON.stringify(perf, (_, v: unknown) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)));
+    return lines.join('\n');
   }
 
   // --------------------------------------------------------------- interface
@@ -842,78 +1234,123 @@ export class App {
 
   private applySettingsToUi(): void {
     const s = this.settings;
-    byId<HTMLInputElement>('set-resume').checked = s.autoResume;
-    byId<HTMLInputElement>('set-guess').checked = s.autoGuess;
-    byId<HTMLSelectElement>('set-quality').value = s.quality;
-    byId<HTMLSelectElement>('set-camera').value = s.camera;
-    byId<HTMLInputElement>('fx-shadows').checked = s.fx.shadows;
-    byId<HTMLInputElement>('fx-ao').checked = s.fx.ao;
-    byId<HTMLInputElement>('fx-reflections').checked = s.fx.reflections;
-    byId<HTMLInputElement>('fx-wind').checked = s.fx.wind;
-    byId<HTMLInputElement>('fx-fog').checked = s.fx.fog;
-    byId<HTMLInputElement>('fx-dof').checked = s.fx.dof;
-    byId<HTMLInputElement>('set-fps').checked = s.showFps;
-    byId<HTMLInputElement>('set-volume').value = String(Math.round(s.volume * 100));
+    const check = (id: string, on: boolean) => (byId<HTMLInputElement>(id).checked = on);
+    const value = (id: string, v: string | number) => (byId<HTMLInputElement>(id).value = String(v));
+    check('set-resume', s.autoResume);
+    check('set-guess', s.autoGuess);
+    check('set-rewind', s.rewind);
+    check('set-colors', s.colors);
+    check('set-integer', s.integer);
+    check('set-fps', s.showFps);
+    for (const fx of ['shadows', 'ao', 'reflections', 'wind', 'fog', 'dof'] as const) check(`fx-${fx}`, s.fx[fx]);
+    value('set-quality', s.quality);
+    value('set-camera', s.camera);
+    value('set-speed', s.speed);
+    value('set-filter', s.filter);
+    value('set-volume', Math.round(s.volume * 100));
     byId('out-volume').textContent = String(Math.round(s.volume * 100));
-    const coarse = window.matchMedia('(pointer: coarse)').matches;
-    const showPad = s.showPad ?? coarse;
-    byId<HTMLInputElement>('set-pad').checked = showPad;
+    value('set-tilt', s.tilt);
+    byId('out-tilt').textContent = `${s.tilt}°`;
+    value('set-zoom', s.zoom);
+    byId('out-zoom').textContent = `${s.zoom}%`;
+    value('set-pad-size', s.padSize);
+    byId('out-pad-size').textContent = `${s.padSize}%`;
+    value('set-pad-opacity', s.padOpacity);
+    byId('out-pad-opacity').textContent = `${s.padOpacity}%`;
+    const showPad = s.showPad ?? isCoarse();
+    check('set-pad', showPad);
     byId('pad').hidden = !showPad;
+    this.applyFilter();
     this.refreshButtons();
   }
 
+  /** Um atalho ou botão da app, venha de onde vier. */
+  private act(action: Action, down: boolean): void {
+    if (action === 'fast') {
+      this.setFast(down);
+      return;
+    }
+    if (action === 'rewind') {
+      this.setRewinding(down);
+      return;
+    }
+    if (!down) return;
+    switch (action) {
+      case 'view': return this.toggleView();
+      case 'camera': return this.toggleCamera();
+      case 'pause': return this.togglePause();
+      case 'menu': return this.menu.open();
+      case 'fullscreen': return this.toggleFullscreen();
+      case 'editor': return this.editor.toggle();
+      case 'save': return void this.saveSlot(0, false);
+      case 'load': return void this.loadSlot(0);
+      default:
+    }
+  }
+
   private wireUi(): void {
-    const menu = byId<HTMLDialogElement>('dlg-menu');
-    const closeMenu = () => menu.close();
     const on = (id: string, fn: () => void) => byId(id).addEventListener('click', fn);
     const romInput = byId<HTMLInputElement>('file-rom');
-    const chooseRom = async () => {
-      const file = await pickFile(romInput);
-      if (file) await this.openRomFile(file);
-    };
+    // o iPhone não conhece a extensão .gba e deixaria os ficheiros por escolher
+    if (!isIos()) romInput.accept = '.gba,.agb,.bin,.zip';
 
-    on('btn-open', () => void chooseRom());
+    on('btn-open', () => void pickFiles(romInput).then((files) => this.addFiles(files)));
     on('btn-demo', () => void this.openDemo());
+    on('btn-settings', () => this.menu.open());
+    on('btn-library', () => void this.leaveGame());
     on('btn-2d', () => this.setView('2d'));
     on('btn-3d', () => this.setView('3d'));
     on('btn-pause', () => this.togglePause());
-    on('btn-menu', () => menu.showModal());
-    on('m-open', () => {
-      closeMenu();
-      void chooseRom();
+    on('btn-fullscreen', () => this.toggleFullscreen());
+    on('btn-menu', () => this.menu.open());
+    on('q-menu', () => {
+      if (!this.padEditing) this.menu.open();
     });
-    on('m-demo', () => {
-      closeMenu();
-      void this.openDemo();
-    });
+    on('m-2d', () => this.setView('2d'));
+    on('m-3d', () => this.setView('3d'));
+    on('m-library', () => void this.leaveGame());
     on('m-reset', () => {
-      closeMenu();
+      this.menu.close();
       this.emulator?.reset();
     });
-    on('m-export', () => {
-      closeMenu();
-      void this.exportSave();
-    });
-    on('m-import', () => {
-      closeMenu();
-      void this.importSave();
-    });
+    on('m-shot', () => void this.screenshot());
+    on('m-undo-load', () => this.undoLoad());
+    on('m-export', () => void this.exportSave());
+    on('m-import', () => void this.importSave());
+    on('m-sav-export', () => void this.exportSav());
+    on('m-sav-import', () => void this.importSav());
+    on('m-patch', () => void this.applyPatchFile());
     on('m-editor', () => {
-      closeMenu();
+      this.menu.close();
       this.editor.open();
     });
+    on('m-pad-edit', () => {
+      this.menu.close();
+      if (!this.emulator?.hasGame) return;
+      byId<HTMLInputElement>('set-pad').checked = true;
+      this.settings.showPad = true;
+      byId('pad').hidden = false;
+      this.layoutStage();
+      this.setPadEditing(true);
+    });
+    on('pad-done', () => this.setPadEditing(false));
+    on('pad-reset', () => {
+      this.settings.padLayout[orientation()] = {};
+      saveSettings(this.settings);
+      this.applyPadLayout();
+    });
+    on('m-copy-report', () => void navigator.clipboard?.writeText(this.report()).then(() => toast(t('toast.copied'))).catch(() => undefined));
     on('m-clear', () => {
       void (async () => {
         const ok = await confirmDialog(t('confirm.clear.title'), t('confirm.clear.body'), t('confirm.clear.ok'));
         if (!ok) return;
+        if (this.session) this.session.game = null;
         await store.clearAll().catch(() => undefined);
         saveSettings(this.settings);
+        await this.library.refresh();
+        this.menu.close();
         toast(t('toast.dataCleared'));
       })();
-    });
-    menu.addEventListener('click', (ev) => {
-      // tocar fora da folha fecha-a
-      if (ev.target === menu) menu.close();
     });
 
     const bindCheck = (id: string, apply: (checked: boolean) => void) => {
@@ -923,12 +1360,39 @@ export class App {
         saveSettings(this.settings);
       });
     };
+    const bindRange = (id: string, out: string, unit: string, apply: (value: number) => void) => {
+      const input = byId<HTMLInputElement>(id);
+      input.addEventListener('input', () => {
+        byId(out).textContent = `${input.value}${unit}`;
+        apply(Number(input.value));
+        saveSettings(this.settings);
+      });
+    };
+    const bindSelect = (id: string, apply: (value: string) => void) => {
+      const input = byId<HTMLSelectElement>(id);
+      input.addEventListener('change', () => {
+        apply(input.value);
+        saveSettings(this.settings);
+      });
+    };
     bindCheck('set-resume', (v) => (this.settings.autoResume = v));
+    bindCheck('set-rewind', (v) => {
+      this.settings.rewind = v;
+      this.emulator?.setRewindEnabled(v);
+    });
     bindCheck('set-guess', (v) => {
       this.settings.autoGuess = v;
       this.reanalyze();
     });
     bindCheck('set-fps', (v) => (this.settings.showFps = v));
+    bindCheck('set-colors', (v) => {
+      this.settings.colors = v;
+      this.applyFilter();
+    });
+    bindCheck('set-integer', (v) => {
+      this.settings.integer = v;
+      this.layoutStage();
+    });
     bindCheck('set-pad', (v) => {
       this.settings.showPad = v;
       byId('pad').hidden = !v;
@@ -940,23 +1404,35 @@ export class App {
         this.applyEffects();
       });
     }
-    const quality = byId<HTMLSelectElement>('set-quality');
-    quality.addEventListener('change', () => {
-      this.settings.quality = quality.value as Quality;
+    bindSelect('set-quality', (v) => {
+      this.settings.quality = v as Quality;
       this.applyEffects();
-      saveSettings(this.settings);
     });
-    const camera = byId<HTMLSelectElement>('set-camera');
-    camera.addEventListener('change', () => this.setCamera(camera.value === 'model' ? 'model' : 'follow'));
-    const volume = byId<HTMLInputElement>('set-volume');
-    volume.addEventListener('input', () => {
-      this.settings.volume = Number(volume.value) / 100;
-      byId('out-volume').textContent = volume.value;
+    bindSelect('set-camera', (v) => this.setCamera(v === 'model' ? 'model' : 'follow'));
+    bindSelect('set-filter', (v) => {
+      this.settings.filter = v as Filter;
+      this.applyFilter();
+    });
+    bindSelect('set-speed', (v) => {
+      this.settings.speed = Number(v);
+      if (this.fast) this.setFast(true);
+    });
+    bindRange('set-volume', 'out-volume', '', (v) => {
+      this.settings.volume = v / 100;
       this.emulator?.setVolume(this.settings.volume);
-      saveSettings(this.settings);
+    });
+    bindRange('set-tilt', 'out-tilt', '°', (v) => (this.settings.tilt = v));
+    bindRange('set-zoom', 'out-zoom', '%', (v) => (this.settings.zoom = v));
+    bindRange('set-pad-size', 'out-pad-size', '%', (v) => {
+      this.settings.padSize = v;
+      this.applyPadLayout();
+    });
+    bindRange('set-pad-opacity', 'out-pad-opacity', '%', (v) => {
+      this.settings.padOpacity = v;
+      this.applyPadLayout();
     });
 
-    // largar um ficheiro em cima da página
+    // largar ficheiros em cima da página
     const dropHint = byId('drop-hint');
     let dragDepth = 0;
     window.addEventListener('dragenter', (ev) => {
@@ -975,39 +1451,57 @@ export class App {
       ev.preventDefault();
       dragDepth = 0;
       dropHint.hidden = true;
-      const file = ev.dataTransfer?.files[0];
-      if (!file) return;
-      if (file.name.toLowerCase().endsWith('.relevo')) void readFileBytes(file).then((b) => this.importSaveBytes(b));
-      else void this.openRomFile(file);
+      const files = [...(ev.dataTransfer?.files ?? [])];
+      const save = files.find((f) => f.name.toLowerCase().endsWith('.relevo'));
+      if (save) void readFileBytes(save).then((b) => this.importSaveBytes(b));
+      else if (files.length > 0) void this.addFiles(files);
     });
 
     // controlos
-    const set = (source: 'keyboard' | 'touch' | 'gamepad') => ({
-      press: (b: Button) => {
+    const from = (source: 'keyboard' | 'gamepad') => ({
+      down: (action: Action) => {
         this.emulator?.resumeAudio();
-        this.mixer.set(source, b, true);
+        if (isButton(action)) this.mixer.set(source, action, true);
+        else this.act(action, true);
       },
-      release: (b: Button) => this.mixer.set(source, b, false),
+      up: (action: Action) => {
+        if (isButton(action)) this.mixer.set(source, action, false);
+        else this.act(action, false);
+      },
     });
     installKeyboard({
-      ...set('keyboard'),
-      toggleView: () => this.toggleView(),
-      toggleCamera: () => this.toggleCamera(),
-      togglePause: () => this.togglePause(),
-      toggleEditor: () => this.editor.toggle(),
-      fastForward: (on) => this.setFastForward(on),
-      gameActive: () => this.emulator?.hasGame ?? false,
+      ...from('keyboard'),
+      binds: () => this.settings.keys,
+      active: () => this.emulator?.hasGame ?? false,
     });
-    installTouchPad(byId('pad'), set('touch'));
+    const editing = () => this.padEditing;
+    installTouchPad(byId('pad'), {
+      press: (b: Button) => {
+        this.emulator?.resumeAudio();
+        this.mixer.set('touch', b, true);
+      },
+      release: (b: Button) => this.mixer.set('touch', b, false),
+      editing,
+    });
+    this.syncFastButton = installHoldButton(byId('q-fast'), true, (v) => this.setFast(v), editing);
+    this.syncRewindButton = installHoldButton(byId('q-rewind'), false, (v) => this.setRewinding(v), editing);
+    installPadEditor(
+      byId('pad'),
+      (id, dx, dy) => {
+        const side = orientation();
+        this.settings.padLayout[side] = { ...this.settings.padLayout[side], [id]: [dx, dy] };
+        saveSettings(this.settings);
+      },
+      editing,
+    );
     this.gamepad = new GamepadInput({
-      ...set('gamepad'),
-      toggleView: () => this.toggleView(),
-      toggleCamera: () => this.toggleCamera(),
-      togglePause: () => this.togglePause(),
+      ...from('gamepad'),
+      binds: () => this.settings.pad,
       orbit: (dx, dy) => this.diorama?.orbit(dx * 0.03, dy * 0.02),
     });
+    this.menu.gamepad = this.gamepad;
 
-    // rodar e aproximar a maqueta
+    // rodar e aproximar a câmara
     let drag: { id: number; x: number; y: number } | null = null;
     this.stage.addEventListener('pointerdown', (ev) => {
       this.emulator?.resumeAudio();
@@ -1038,6 +1532,7 @@ export class App {
       },
       { passive: false },
     );
+    document.addEventListener('fullscreenchange', () => this.layoutStage());
 
     // autosave: periódico e quando a página vai para segundo plano
     window.setInterval(() => {
@@ -1045,8 +1540,11 @@ export class App {
     }, AUTOSAVE_MS);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
-        this.mixer.releaseAll();
         void this.autosave();
+        this.autoPause();
+      } else {
+        this.autoResume();
+        if (this.root.dataset.screen === 'play') void this.keepAwake();
       }
     });
     window.addEventListener('pagehide', () => void this.autosave());
@@ -1062,6 +1560,13 @@ export class App {
       language,
       ready: () => (this.webgl2 ? this.ensureEmulator().then(() => true) : Promise.resolve(false)),
       openRom: (bytes: ArrayLike<number>, resume?: boolean) => this.openRom(Uint8Array.from(bytes), { resume }),
+      addFiles: (files: { name: string; bytes: ArrayLike<number> }[]) =>
+        this.addFiles(files.map((f) => new File([Uint8Array.from(f.bytes)], f.name))),
+      leave: () => this.leaveGame(),
+      setCheats: (cheats: Cheat[]) => this.setCheats(cheats),
+      importSav: (bytes: ArrayLike<number>) => this.importSavBytes(Uint8Array.from(bytes)),
+      report: () => this.report(),
+      layout: () => ({ immersive: this.root.dataset.immersive, stage: this.stage.getBoundingClientRect().toJSON() as DOMRect, game: this.screen2d.getBoundingClientRect().toJSON() as DOMRect }),
       exportSave: async () => Array.from((await this.exportSaveBytes()) ?? []),
       importSave: async (bytes: ArrayLike<number>, acceptMismatch?: boolean) =>
         this.importSaveBytes(Uint8Array.from(bytes), acceptMismatch === undefined ? undefined : async () => acceptMismatch),

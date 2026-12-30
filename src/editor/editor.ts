@@ -151,7 +151,9 @@ export class Editor {
     this.pick.addEventListener('pointerup', stop);
     this.pick.addEventListener('pointercancel', stop);
     window.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && this.isOpen && !document.querySelector('dialog[open]')) this.close();
+      if (ev.key !== 'Escape' || !this.isOpen || document.querySelector('dialog[open]')) return;
+      ev.stopImmediatePropagation(); // senão a mesma tecla abria o menu
+      this.close();
     });
   }
 

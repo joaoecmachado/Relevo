@@ -26,5 +26,19 @@ else
   ${OBJCOPY:-llvm-objcopy} -O binary $OUT.elf $OUT.gba
 fi
 
+# Relevo Vila: o mesmo jogo nas três disposições de memória que o leitor conhece.
+if [ "${TOOLCHAIN:-llvm}" != "gcc" ]; then
+  for V in F E S; do
+    D=build/vila-$V
+    N=$(printf '%d' "'$V")
+    npx tsx vila/gen.ts $V
+    $CC $CFLAGS -DVARIANT=$N -Isrc -Ivila -I$D -c vila/main.c -o $D/main.o
+    $CC $CFLAGS -DVARIANT=$N -Isrc -Ivila -I$D -c $D/assets.c -o $D/assets.o
+    $CC -mcpu=arm7tdmi -Wa,-defsym,VILA=$N -c src/crt0.s -o $D/crt0.o
+    ${LLD:-ld.lld} -T link.ld $D/crt0.o $D/main.o $D/assets.o build/rt.o -o $D/vila.elf
+    ${OBJCOPY:-llvm-objcopy} -O binary $D/vila.elf $D/vila.gba
+  done
+fi
+
 # Complemento do cabeçalho, perfil com o hash da ROM e cópia para a app.
 npx tsx finalize.ts

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { bootRom, comparePng, DEMO_ROM, openApp, pause, runFrames, tap } from './helpers';
+import { bootRom, comparePng, DEMO_ROM, openApp, pause, runFrames, tap, openMenu } from './helpers';
 
 /**
  * Sol e sombras, oclusão, reflexos na água, vento, nevoeiro e profundidade
@@ -8,7 +8,7 @@ import { bootRom, comparePng, DEMO_ROM, openApp, pause, runFrames, tap } from '.
  * cada um muda mesmo a imagem (com o jogo parado no mesmo frame).
  */
 async function setEffect(page: Page, id: string, on: boolean): Promise<void> {
-  await page.click('#btn-menu');
+  await openMenu(page, 'picture');
   if (on) await page.check(`#${id}`);
   else await page.uncheck(`#${id}`);
   await page.keyboard.press('Escape');
@@ -34,11 +34,11 @@ test('cada efeito da vista 3D liga, desliga e muda a imagem', async ({ page }) =
   await page.waitForFunction(() => window.__relevo.status().showing3d, null, { timeout: 60_000 });
 
   // qualidade fixa no máximo: a automática desceria, porque aqui o WebGL é lento
-  await page.click('#btn-menu');
+  await openMenu(page, 'picture');
   await page.selectOption('#set-quality', 'high');
   await page.keyboard.press('Escape');
   await page.waitForTimeout(5000); // e o aviso de "ROM aberta" sai de cima do ecrã
-  const stage = page.locator('#stage');
+  const stage = page.locator('#screen2d');
   // diferenças pequenas contam: a oclusão e a névoa são efeitos subtis
   const changed = async (a: Buffer, b: Buffer) => (await comparePng(page, a, b, 20)).changed;
   const overTime = async () => {

@@ -171,7 +171,7 @@ test.describe('editor de perfis', () => {
     expect((await status(page)).paused).toBe(true);
 
     // no diorama, um clique no meio do chão escolhe o tile que lá está
-    const box = (await page.locator('#stage').boundingBox())!;
+    const box = (await page.locator('#screen2d').boundingBox())!;
     await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.55);
     await expect(page.locator('#tile-name')).toHaveText(/^Tile [0-9a-f]{6}$/);
     await expect(page.locator('#tile-info')).toContainText('Camada 2');

@@ -2,7 +2,7 @@
 <html lang="pt-PT">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
     <!--
       Nada sai desta página: scripts, tipos de letra e dados vêm todos da mesma
       origem, e a política abaixo impede qualquer ligação a outro servidor.
@@ -13,54 +13,71 @@
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'"
     />
     <meta name="referrer" content="no-referrer" />
-    <meta name="theme-color" content="#1b4b43" />
-    <meta name="description" content="Relevo mostra jogos 2D de tiles como maquetas 3D iluminadas, no browser. A ROM é tua e fica no teu dispositivo." />
+    <meta name="theme-color" content="#0d2a26" />
+    <!-- no iPhone, "Adicionar ao ecrã principal" abre a app em ecrã inteiro -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Relevo" />
+    <link rel="apple-touch-icon" href="./icons/icon-180.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="description" content="Relevo é um leitor de jogos GBA para o browser e para o ecrã principal do telemóvel, com uma vista 3D em voxels. Os teus jogos ficam no teu dispositivo." />
     <title>Relevo</title>
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
-    <!-- Isolamento entre origens para a memória partilhada do core (GitHub Pages não envia os cabeçalhos). -->
-    <script src="./coi-serviceworker.js"></script>
+    <!-- Isolamento entre origens para a memória partilhada do core (o GitHub Pages não envia os cabeçalhos) e uso sem rede. -->
+    <script src="./register-sw.js"></script>
     <script type="module" src="./src/main.ts"></script>
   </head>
   <body>
-    <div class="app" id="app" data-game="none" data-view="2d">
-      <header class="bar">
-        <h1 class="wordmark">Relevo</h1>
-        <div class="bar-tools">
-          <div class="seg" role="group" data-i18n-aria="view.label" aria-label="Vista">
-            <button type="button" class="seg-btn" id="btn-2d" aria-pressed="true">2D</button>
-            <button type="button" class="seg-btn" id="btn-3d" aria-pressed="false">3D</button>
+    <div class="app" id="app" data-screen="library" data-game="none" data-view="2d">
+      <section class="library" id="library">
+        <header class="lib-head">
+          <h1 class="wordmark">Relevo</h1>
+          <div class="lib-tools">
+            <button type="button" class="btn btn-solid" id="btn-open" data-i18n="library.add">Adicionar jogos</button>
+            <button type="button" class="btn" id="btn-settings" data-i18n="library.settings">Definições</button>
           </div>
-          <button type="button" class="btn" id="btn-pause" data-i18n="action.pause" disabled>Pausa</button>
-          <button type="button" class="btn" id="btn-menu" data-i18n="action.menu" aria-haspopup="dialog">Menu</button>
+        </header>
+        <div class="lib-body">
+          <section class="empty" id="empty" aria-labelledby="empty-title">
+            <h2 id="empty-title" data-i18n="empty.title">Os teus jogos GBA, em 2D ou em voxels</h2>
+            <p id="empty-body" data-i18n="empty.body">Adiciona ficheiros .gba ou .zip que sejam teus. Ficam guardados neste dispositivo e nunca são enviados.</p>
+          </section>
+          <ul class="games" id="games"></ul>
+          <p class="install" id="install-hint" hidden data-i18n="library.install">Para jogar em ecrã inteiro no iPhone: Partilhar, depois "Adicionar ao ecrã principal".</p>
+          <p class="lib-foot">
+            <button type="button" class="link" id="btn-demo" data-i18n="action.tryDemo">Experimentar a demo</button>
+            <span class="fine" id="lib-status" role="status" aria-live="polite"></span>
+          </p>
         </div>
-      </header>
+        <div class="drop-hint" id="drop-hint" hidden data-i18n="empty.drop">Larga os jogos aqui</div>
+      </section>
 
-      <main class="mat" id="mat">
-        <div class="bench">
-          <div class="stage-frame" id="stage-frame">
-            <div class="ruler ruler-x" id="ruler-x" aria-hidden="true"></div>
-            <div class="ruler ruler-y" id="ruler-y" aria-hidden="true"></div>
-            <div class="stage" id="stage">
-              <canvas class="layer screen2d" id="screen2d" width="240" height="160"></canvas>
-              <canvas class="layer screen3d" id="screen3d" hidden></canvas>
-              <canvas class="layer hud" id="hud" width="240" height="160" hidden></canvas>
-              <canvas class="layer pick" id="pick" hidden></canvas>
-
-              <section class="empty" id="empty" aria-labelledby="empty-title">
-                <h2 id="empty-title" data-i18n="empty.title">Um jogo 2D, visto como maqueta</h2>
-                <p id="empty-body" data-i18n="empty.body">Abre uma ROM .gba que seja tua. Fica neste dispositivo e nunca é enviada.</p>
-                <div class="empty-actions">
-                  <button type="button" class="btn btn-solid" id="btn-open" data-i18n="action.openRom">Abrir ROM</button>
-                  <button type="button" class="btn" id="btn-demo" data-i18n="action.tryDemo">Experimentar a demo</button>
-                </div>
-                <p class="fine" data-i18n="empty.demoNote">A demo é um homebrew livre, feito de raiz para o Relevo.</p>
-              </section>
-
-              <div class="drop-hint" id="drop-hint" hidden data-i18n="empty.drop">Larga a ROM aqui</div>
-            </div>
-          </div>
+      <section class="player" id="player">
+        <header class="bar" id="bar">
+          <button type="button" class="btn btn-quiet" id="btn-library" data-i18n="action.library">Jogos</button>
+          <strong class="bar-title" id="game-title"></strong>
           <p class="status" id="status" role="status" aria-live="polite"></p>
-        </div>
+          <div class="bar-tools">
+            <div class="seg" role="group" data-i18n-aria="view.label" aria-label="Vista">
+              <button type="button" class="seg-btn" id="btn-2d" aria-pressed="true">2D</button>
+              <button type="button" class="seg-btn" id="btn-3d" aria-pressed="false">3D</button>
+            </div>
+            <button type="button" class="btn" id="btn-pause" data-i18n="action.pause">Pausa</button>
+            <button type="button" class="btn" id="btn-fullscreen" data-i18n="action.fullscreen">Ecrã inteiro</button>
+            <button type="button" class="btn" id="btn-menu" aria-haspopup="dialog" data-i18n="action.menu">Menu</button>
+          </div>
+        </header>
+
+        <main class="mat" id="mat">
+          <div class="stage" id="stage">
+            <canvas class="layer screen2d" id="screen2d" width="240" height="160"></canvas>
+            <div class="layer lcd" id="lcd" hidden aria-hidden="true"></div>
+            <canvas class="layer screen3d" id="screen3d" hidden></canvas>
+            <canvas class="layer hud" id="hud" width="240" height="160" hidden></canvas>
+            <canvas class="layer pick" id="pick" hidden></canvas>
+            <p class="badge" id="badge" hidden></p>
+          </div>
 
         <aside class="legend" id="legend" hidden aria-labelledby="legend-title">
           <div class="legend-head">
@@ -157,70 +174,108 @@
           </div>
           <p class="fine" data-i18n="editor.privacy">O perfil guarda só hashes e parâmetros, nunca gráficos do jogo.</p>
         </aside>
-      </main>
+        </main>
 
-      <div class="pad" id="pad" hidden>
-        <div class="pad-side pad-left">
-          <button type="button" class="key key-shoulder" data-btn="l" aria-label="L">L</button>
-          <div class="dpad" id="dpad" role="group" data-i18n-aria="pad.dpad" aria-label="Direções">
+        <div class="pad" id="pad" hidden>
+          <button type="button" class="key key-shoulder" data-ctl="l" data-btn="l" aria-label="L">L</button>
+          <button type="button" class="key key-shoulder" data-ctl="r" data-btn="r" aria-label="R">R</button>
+          <div class="quick" data-ctl="quick-left">
+            <button type="button" class="key key-icon" id="q-menu" data-i18n-aria="action.menu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg></button>
+          </div>
+          <div class="quick" data-ctl="quick-right">
+            <button type="button" class="key key-icon" id="q-rewind" data-i18n-aria="action.rewind" aria-label="Voltar atrás"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5l-8 7 8 7zM12 5l-8 7 8 7z" /></svg></button>
+            <button type="button" class="key key-icon" id="q-fast" data-i18n-aria="action.fast" aria-label="Avanço rápido"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5l8 7-8 7zM12 5l8 7-8 7z" /></svg></button>
+          </div>
+          <div class="dpad" id="dpad" data-ctl="dpad" role="group" data-i18n-aria="pad.dpad" aria-label="Direções">
             <span class="dpad-arm dpad-up"></span><span class="dpad-arm dpad-right"></span>
             <span class="dpad-arm dpad-down"></span><span class="dpad-arm dpad-left"></span>
             <span class="dpad-hub"></span>
           </div>
-        </div>
-        <div class="pad-mid">
-          <button type="button" class="key key-pill" data-btn="select">Select</button>
-          <button type="button" class="key key-pill" data-btn="start">Start</button>
-        </div>
-        <div class="pad-side pad-right">
-          <button type="button" class="key key-shoulder" data-btn="r" aria-label="R">R</button>
-          <div class="ab">
+          <div class="ab" data-ctl="ab">
             <button type="button" class="key key-round key-b" data-btn="b" aria-label="B">B</button>
             <button type="button" class="key key-round key-a" data-btn="a" aria-label="A">A</button>
           </div>
+          <button type="button" class="key key-pill" data-ctl="select" data-btn="select">Select</button>
+          <button type="button" class="key key-pill" data-ctl="start" data-btn="start">Start</button>
+          <div class="pad-edit" id="pad-edit" hidden>
+            <p data-i18n="pad.editHint">Arrasta os botões para onde te der jeito.</p>
+            <button type="button" class="btn" id="pad-reset" data-i18n="pad.reset">Repor</button>
+            <button type="button" class="btn btn-solid" id="pad-done" data-i18n="pad.done">Concluir</button>
+          </div>
         </div>
-      </div>
+      </section>
 
       <div class="toasts" id="toasts" aria-live="polite"></div>
 
-      <input type="file" id="file-rom" accept=".gba,.agb,application/octet-stream" hidden />
-      <input type="file" id="file-save" accept=".relevo,application/octet-stream" hidden />
-      <input type="file" id="file-profile" accept=".json,application/json" hidden />
+      <input type="file" id="file-rom" multiple hidden />
+      <input type="file" id="file-save" hidden />
+      <input type="file" id="file-patch" hidden />
+      <input type="file" id="file-profile" hidden />
 
       <dialog class="sheet" id="dlg-menu" aria-labelledby="menu-title">
-        <form method="dialog" class="sheet-head">
+        <div class="sheet-side">
           <h2 id="menu-title" data-i18n="menu.title">Menu</h2>
-          <button class="btn btn-quiet" value="close" data-i18n="action.close">Fechar</button>
-        </form>
-        <div class="sheet-body">
-          <section>
-            <h3 data-i18n="menu.game">Jogo</h3>
+          <nav class="tabs" id="tabs" role="tablist" data-i18n-aria="menu.title" aria-label="Menu">
+            <button type="button" role="tab" data-tab="game" data-i18n="tab.game">Jogo</button>
+            <button type="button" role="tab" data-tab="picture" data-i18n="tab.picture">Imagem</button>
+            <button type="button" role="tab" data-tab="controls" data-i18n="tab.controls">Controlos</button>
+            <button type="button" role="tab" data-tab="cheats" data-i18n="tab.cheats">Batotas</button>
+            <button type="button" role="tab" data-tab="files" data-i18n="tab.files">Ficheiros</button>
+            <button type="button" role="tab" data-tab="about" data-i18n="tab.about">Sobre</button>
+          </nav>
+          <button type="button" class="btn btn-solid" id="m-close" data-i18n="action.back">Voltar</button>
+        </div>
+        <div class="sheet-body" id="sheet-body">
+          <section data-panel="game">
             <div class="row">
-              <button type="button" class="btn" id="m-open" data-i18n="action.openRom">Abrir ROM</button>
-              <button type="button" class="btn" id="m-demo" data-i18n="action.tryDemo">Experimentar a demo</button>
-              <button type="button" class="btn" id="m-reset" data-i18n="action.reset" disabled>Reiniciar o jogo</button>
+              <button type="button" class="btn" id="m-library" data-i18n="action.toLibrary">Sair para os jogos</button>
+              <button type="button" class="btn" id="m-reset" data-i18n="action.reset">Reiniciar o jogo</button>
+              <button type="button" class="btn" id="m-shot" data-i18n="action.screenshot">Guardar imagem</button>
             </div>
-            <p class="fine" data-i18n="menu.romNote">A ROM fica só na memória deste dispositivo. Não é guardada nem enviada.</p>
-          </section>
-          <section>
-            <h3 data-i18n="menu.saves">Saves</h3>
-            <div class="row">
-              <button type="button" class="btn" id="m-export" data-i18n="action.exportSave" disabled>Exportar save</button>
-              <button type="button" class="btn" id="m-import" data-i18n="action.importSave" disabled>Importar save</button>
-            </div>
-            <p class="fine" data-i18n="menu.savesNote">Um ficheiro com o estado do jogo, o save do cartucho, a versão, um checksum e o hash da ROM. Nunca a ROM.</p>
-            <label class="check"><input type="checkbox" id="set-resume" checked /> <span data-i18n="menu.autoResume">Retomar onde fiquei ao abrir a mesma ROM</span></label>
-          </section>
-          <section>
-            <h3 data-i18n="menu.profile">Perfil</h3>
-            <div class="row">
-              <button type="button" class="btn" id="m-editor" data-i18n="action.editProfile" disabled>Editar o perfil deste jogo</button>
-            </div>
-            <label class="check"><input type="checkbox" id="set-guess" checked /> <span data-i18n="menu.autoGuess">Adivinhar o material de tiles que o perfil não conhece</span></label>
-          </section>
-          <section>
-            <h3 data-i18n="menu.picture">Imagem 3D</h3>
+            <h3 data-i18n="menu.slots">Estados guardados</h3>
+            <ol class="slots" id="slots"></ol>
+            <button type="button" class="link" id="m-undo-load" hidden data-i18n="slots.undo">Desfazer o último carregamento</button>
+            <h3 data-i18n="menu.speed">Velocidade</h3>
             <div class="field">
+              <label class="field-label" for="set-speed" data-i18n="menu.fastSpeed">Avanço rápido</label>
+              <select id="set-speed"><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option><option value="6">6×</option><option value="8">8×</option></select>
+            </div>
+            <label class="check"><input type="checkbox" id="set-rewind" checked /> <span data-i18n="menu.rewind">Poder voltar atrás (guarda os últimos segundos em memória)</span></label>
+            <label class="check"><input type="checkbox" id="set-resume" checked /> <span data-i18n="menu.autoResume">Retomar onde fiquei ao abrir um jogo</span></label>
+            <h3 data-i18n="menu.sound">Som</h3>
+            <div class="field">
+              <label class="field-label" for="set-volume" data-i18n="menu.volume">Volume</label>
+              <div class="field-row">
+                <input type="range" id="set-volume" min="0" max="100" step="5" value="80" />
+                <output id="out-volume" for="set-volume">80</output>
+              </div>
+            </div>
+          </section>
+
+          <section data-panel="picture">
+            <h3 data-i18n="menu.view3d">Vista 3D</h3>
+            <div class="field">
+              <span class="field-label" data-i18n="view.label">Vista</span>
+              <div class="seg" role="group">
+                <button type="button" class="seg-btn" id="m-2d" aria-pressed="true">2D</button>
+                <button type="button" class="seg-btn" id="m-3d" aria-pressed="false">3D</button>
+              </div>
+            </div>
+            <div class="field" id="field-tilt">
+              <label class="field-label" for="set-tilt" data-i18n="menu.tilt">Inclinação da câmara</label>
+              <div class="field-row">
+                <input type="range" id="set-tilt" min="18" max="62" step="1" value="35" />
+                <output id="out-tilt" for="set-tilt">35°</output>
+              </div>
+            </div>
+            <div class="field" id="field-zoom">
+              <label class="field-label" for="set-zoom" data-i18n="menu.zoom">Distância</label>
+              <div class="field-row">
+                <input type="range" id="set-zoom" min="60" max="180" step="5" value="100" />
+                <output id="out-zoom" for="set-zoom">100%</output>
+              </div>
+            </div>
+            <div class="field" id="field-camera">
               <label class="field-label" for="set-camera" data-i18n="menu.camera">Câmara</label>
               <select id="set-camera">
                 <option value="follow" data-i18n="camera.follow">Perto, atrás da personagem</option>
@@ -242,44 +297,103 @@
               <label class="check"><input type="checkbox" id="fx-reflections" checked /> <span data-i18n="fx.reflections">Reflexos na água</span></label>
               <label class="check"><input type="checkbox" id="fx-wind" checked /> <span data-i18n="fx.wind">Vento</span></label>
               <label class="check"><input type="checkbox" id="fx-fog" checked /> <span data-i18n="fx.fog">Nevoeiro</span></label>
-              <label class="check"><input type="checkbox" id="fx-dof" checked /> <span data-i18n="fx.dof">Profundidade de campo</span></label>
+              <label class="check"><input type="checkbox" id="fx-dof" checked /> <span data-i18n="fx.dof">Foco de miniatura</span></label>
+            </div>
+            <h3 data-i18n="menu.view2d">Vista 2D</h3>
+            <div class="field">
+              <label class="field-label" for="set-filter" data-i18n="menu.filter">Filtro</label>
+              <select id="set-filter">
+                <option value="sharp" data-i18n="filter.sharp">Píxeis nítidos</option>
+                <option value="smooth" data-i18n="filter.smooth">Suavizado</option>
+                <option value="lcd" data-i18n="filter.lcd">Grelha de LCD</option>
+              </select>
+            </div>
+            <div class="checks">
+              <label class="check"><input type="checkbox" id="set-colors" /> <span data-i18n="menu.colors">Cores do ecrã original</span></label>
+              <label class="check"><input type="checkbox" id="set-integer" /> <span data-i18n="menu.integer">Só escala inteira</span></label>
               <label class="check"><input type="checkbox" id="set-fps" /> <span data-i18n="menu.showFps">Mostrar fps</span></label>
             </div>
           </section>
-          <section>
-            <h3 data-i18n="menu.sound">Som e controlos</h3>
-            <div class="field">
-              <label class="field-label" for="set-volume" data-i18n="menu.volume">Volume</label>
-              <div class="field-row">
-                <input type="range" id="set-volume" min="0" max="100" step="5" value="80" />
-                <output id="out-volume" for="set-volume">80</output>
-              </div>
-            </div>
+
+          <section data-panel="controls">
+            <h3 data-i18n="menu.touch">Botões no ecrã</h3>
             <label class="check"><input type="checkbox" id="set-pad" /> <span data-i18n="menu.showPad">Mostrar botões no ecrã</span></label>
-            <dl class="keys" id="keys-help">
-              <div><dt data-i18n="keys.move">Direções</dt><dd>← ↑ → ↓</dd></div>
-              <div><dt>A, B</dt><dd>X, Z</dd></div>
-              <div><dt>L, R</dt><dd>A, S</dd></div>
-              <div><dt>Start, Select</dt><dd>Enter, Backspace</dd></div>
-              <div><dt data-i18n="keys.toggle">Alternar 2D e 3D</dt><dd>V</dd></div>
-              <div><dt data-i18n="keys.cameraSwitch">Mudar de câmara</dt><dd>C</dd></div>
-              <div><dt data-i18n="keys.pause">Pausa</dt><dd>P</dd></div>
-              <div><dt data-i18n="keys.fast">Avanço rápido</dt><dd data-i18n="keys.space">Espaço</dd></div>
-              <div><dt data-i18n="keys.editor">Editar perfil</dt><dd>E</dd></div>
-              <div><dt data-i18n="keys.camera">Rodar a câmara</dt><dd data-i18n="keys.drag">Arrastar no ecrã</dd></div>
-            </dl>
-          </section>
-          <section>
-            <h3 data-i18n="menu.data">Dados neste dispositivo</h3>
-            <div class="row">
-              <button type="button" class="btn" id="m-clear" data-i18n="action.clearData">Apagar saves e perfis guardados</button>
+            <div class="field">
+              <label class="field-label" for="set-pad-size" data-i18n="menu.padSize">Tamanho</label>
+              <div class="field-row"><input type="range" id="set-pad-size" min="70" max="140" step="5" value="100" /><output id="out-pad-size" for="set-pad-size">100%</output></div>
             </div>
+            <div class="field">
+              <label class="field-label" for="set-pad-opacity" data-i18n="menu.padOpacity">Opacidade</label>
+              <div class="field-row"><input type="range" id="set-pad-opacity" min="10" max="100" step="5" value="55" /><output id="out-pad-opacity" for="set-pad-opacity">55%</output></div>
+            </div>
+            <div class="row"><button type="button" class="btn" id="m-pad-edit" data-i18n="pad.edit">Mudar os botões de sítio</button></div>
+            <h3 data-i18n="menu.keyboard">Teclado e comando</h3>
+            <p class="fine" data-i18n="menu.remapHint">Toca numa tecla e carrega na que queres usar. Para o comando, carrega num dos seus botões.</p>
+            <table class="binds"><thead><tr><th data-i18n="binds.action">Ação</th><th data-i18n="binds.key">Tecla</th><th data-i18n="binds.pad">Comando</th></tr></thead><tbody id="binds"></tbody></table>
+            <button type="button" class="link" id="m-binds-reset" data-i18n="binds.reset">Repor os controlos de origem</button>
+          </section>
+
+          <section data-panel="cheats">
+            <h3 data-i18n="tab.cheats">Batotas</h3>
+            <p class="fine" data-i18n="cheats.hint">Aceita códigos Action Replay, GameShark e CodeBreaker, uma linha por código. Guarda o jogo antes: alguns podem estragar o save.</p>
+            <ul class="cheats" id="cheats"></ul>
+            <form class="cheat-form" id="cheat-form">
+              <label class="field-label" for="cheat-name" data-i18n="cheats.name">Nome</label>
+              <input type="text" id="cheat-name" autocomplete="off" maxlength="60" />
+              <label class="field-label" for="cheat-code" data-i18n="cheats.code">Código</label>
+              <textarea id="cheat-code" rows="3" autocapitalize="characters" autocomplete="off" spellcheck="false"></textarea>
+              <button type="submit" class="btn" data-i18n="cheats.add">Juntar batota</button>
+            </form>
+          </section>
+
+          <section data-panel="files">
+            <div data-needs-game>
+              <h3 data-i18n="menu.saves">Save do jogo</h3>
+              <div class="row">
+                <button type="button" class="btn" id="m-sav-export" data-i18n="action.exportSav">Exportar .sav</button>
+                <button type="button" class="btn" id="m-sav-import" data-i18n="action.importSav">Importar .sav</button>
+              </div>
+              <p class="fine" data-i18n="menu.savNote">O .sav é o save do próprio jogo: funciona noutros emuladores e em cartuchos.</p>
+              <div class="row">
+                <button type="button" class="btn" id="m-export" data-i18n="action.exportSave">Exportar tudo (.relevo)</button>
+                <button type="button" class="btn" id="m-import" data-i18n="action.importSave">Importar .relevo</button>
+              </div>
+              <p class="fine" data-i18n="menu.savesNote">O .relevo leva o momento exato em que estás e o save do cartucho. Nunca leva a ROM.</p>
+              <h3 data-i18n="menu.patches">Patches</h3>
+              <div class="row"><button type="button" class="btn" id="m-patch" data-i18n="action.patch">Aplicar um patch a este jogo</button></div>
+              <p class="fine" data-i18n="menu.patchNote">IPS, UPS ou BPS. Cria um jogo novo na biblioteca; o original fica como está.</p>
+              <h3 data-i18n="menu.profile">Vista 3D de outros jogos</h3>
+              <div class="row"><button type="button" class="btn" id="m-editor" data-i18n="action.editProfile">Editar o perfil deste jogo</button></div>
+              <label class="check"><input type="checkbox" id="set-guess" checked /> <span data-i18n="menu.autoGuess">Adivinhar o material de tiles que o perfil não conhece</span></label>
+            </div>
+            <h3 data-i18n="menu.data">Dados neste dispositivo</h3>
+            <p class="fine" id="storage-line"></p>
+            <div class="row"><button type="button" class="btn" id="m-clear" data-i18n="action.clearData">Apagar tudo deste dispositivo</button></div>
+          </section>
+
+          <section data-panel="about">
+            <h3 data-i18n="menu.check">Verificação do 3D</h3>
+            <p class="fine" data-i18n="menu.checkNote">O que a app reconheceu neste jogo. Só números: não inclui gráficos nem texto do jogo.</p>
+            <pre class="report" id="report"></pre>
+            <div class="row"><button type="button" class="btn" id="m-copy-report" data-i18n="action.copyReport">Copiar</button></div>
+            <h3>Relevo</h3>
             <p class="fine" id="about-line"></p>
             <p class="fine">
               <a href="./licenses/README.txt" target="_blank" rel="noopener" data-i18n="about.licenses">Licenças e código-fonte dos componentes</a>
               <a href="https://github.com/joaoecmachado/Relevo" target="_blank" rel="noopener noreferrer" data-i18n="about.source">Código-fonte do Relevo</a>
             </p>
           </section>
+        </div>
+      </dialog>
+
+      <dialog class="sheet sheet-small" id="dlg-game" aria-labelledby="g-title">
+        <h2 id="g-title"></h2>
+        <label class="field-label" for="g-name" data-i18n="game.name">Nome na biblioteca</label>
+        <input type="text" id="g-name" autocomplete="off" maxlength="80" />
+        <p class="fine" id="g-info"></p>
+        <div class="row">
+          <button type="button" class="btn" id="g-delete" data-i18n="game.delete">Tirar da biblioteca</button>
+          <button type="button" class="btn btn-solid" id="g-done" data-i18n="pad.done">Concluir</button>
         </div>
       </dialog>
 

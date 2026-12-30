@@ -34,7 +34,6 @@ Core de emulação (core/mgba.js, core/mgba.wasm, core/mgba.worker.mjs)
 Outros componentes
 ------------------
   three.js (dentro do JavaScript da aplicação) — MIT ... three.js-MIT.txt
-  coi-serviceworker, de Guido Zuidhof — MIT ........... coi-serviceworker-MIT.txt
   Tipo de letra Archivo, de Omnibus-Type — SIL OFL 1.1 . Archivo-OFL-1.1.txt
 
 Demonstração

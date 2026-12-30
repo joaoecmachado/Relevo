@@ -4,6 +4,8 @@ import type { Button } from '../core/emulator';
 export interface TouchHandlers {
   press(button: Button): void;
   release(button: Button): void;
+  /** Os botões estão a ser arrumados: não devem comandar o jogo. */
+  editing(): boolean;
 }
 
 const DIRECTIONS: readonly Button[] = ['up', 'down', 'left', 'right'];
@@ -22,6 +24,7 @@ export function installTouchPad(pad: HTMLElement, handlers: TouchHandlers): void
     const button = key.dataset.btn as Button;
     const pointers = new Set<number>();
     const down = (ev: PointerEvent) => {
+      if (handlers.editing()) return;
       ev.preventDefault();
       key.setPointerCapture(ev.pointerId);
       if (pointers.size === 0) {
@@ -79,6 +82,7 @@ export function installTouchPad(pad: HTMLElement, handlers: TouchHandlers): void
   };
 
   dpad.addEventListener('pointerdown', (ev) => {
+    if (handlers.editing()) return;
     ev.preventDefault();
     if (pointer !== null) return;
     pointer = ev.pointerId;
@@ -98,4 +102,45 @@ export function installTouchPad(pad: HTMLElement, handlers: TouchHandlers): void
   dpad.addEventListener('pointercancel', end);
   dpad.addEventListener('lostpointercapture', end);
   dpad.addEventListener('contextmenu', (ev) => ev.preventDefault());
+}
+
+/**
+ * Um botão que se pode usar de duas maneiras: segurar liga enquanto estiver
+ * premido; um toque curto deixa ligado até ao toque seguinte (se `latch`).
+ */
+export function installHoldButton(el: HTMLElement, latch: boolean, set: (on: boolean) => void, blocked: () => boolean): (on: boolean) => void {
+  let on = false;
+  let startedAt = 0;
+  let wasOn = false;
+  let pointer: number | null = null;
+  const apply = (next: boolean) => {
+    if (on === next) return;
+    on = next;
+    el.dataset.down = next ? 'true' : 'false';
+    set(next);
+  };
+  el.addEventListener('pointerdown', (ev) => {
+    if (blocked() || pointer !== null) return;
+    ev.preventDefault();
+    el.setPointerCapture(ev.pointerId);
+    pointer = ev.pointerId;
+    startedAt = performance.now();
+    wasOn = on;
+    apply(true);
+    vibrate();
+  });
+  const end = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointer) return;
+    pointer = null;
+    const short = performance.now() - startedAt < 260;
+    apply(latch && short ? !wasOn : false);
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('contextmenu', (ev) => ev.preventDefault());
+  // acerta o botão quando o estado muda por outro lado (teclado, comando)
+  return (next) => {
+    on = next;
+    el.dataset.down = next ? 'true' : 'false';
+  };
 }

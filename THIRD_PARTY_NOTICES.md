@@ -5,7 +5,7 @@ textos completos das licenças estão em [`public/licenses/`](public/licenses/)
 e são publicados com o site (`licenses/README.txt`).
 
 O projeto não inclui nem redistribui jogos, gráficos, música ou marcas de
-terceiros. A única ROM do repositório é o homebrew de primeira parte em
+terceiros. As ROMs do repositório são os homebrews de primeira parte em
 [`homebrew/`](homebrew/).
 
 ## Redistribuídos no repositório e no site
@@ -19,7 +19,6 @@ terceiros. A única ROM do repositório é o homebrew de primeira parte em
 | LZMA SDK | compressão, dentro do core | domínio público | idem |
 | SDL 2 | áudio, vídeo e entrada do core | zlib | idem |
 | Emscripten (runtime), musl, compiler-rt, libc++ | bibliotecas de execução do WebAssembly | MIT / NCSA, MIT, Apache-2.0 com exceção do LLVM | idem e `public/core/mgba.js` |
-| [coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker) 0.1.7 | isolamento entre origens em alojamento estático | MIT | `public/coi-serviceworker.js` (sem alterações) |
 
 ## Incluídos no site ao construir (vêm do npm)
 

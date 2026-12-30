@@ -25,6 +25,12 @@ export type Hooks = {
   openRom(bytes: number[], resume?: boolean): Promise<boolean>;
   exportSave(): Promise<number[]>;
   importSave(bytes: number[], acceptMismatch?: boolean): Promise<string>;
+  addFiles(files: { name: string; bytes: number[] }[]): Promise<void>;
+  leave(): Promise<void>;
+  setCheats(cheats: { id: string; name: string; code: string; enabled: boolean }[]): boolean;
+  importSav(bytes: number[]): boolean;
+  report(): string;
+  layout(): { immersive: string; stage: { x: number; y: number; width: number; height: number }; game: { x: number; y: number; width: number; height: number } };
   webgl2(): boolean;
   has3d(): boolean;
   perf(): { decode: number; scene: number; draw: number; autoQuality: string; calls?: number; triangles?: number; width?: number; height?: number; quality?: string };
@@ -70,6 +76,12 @@ export async function bootRom(page: Page, rom: Uint8Array, resume = false): Prom
     const s = window.__relevo.status();
     return s.game && s.frame > 2;
   });
+}
+
+/** Abre o menu num separador. */
+export async function openMenu(page: Page, tab: 'game' | 'picture' | 'controls' | 'cheats' | 'files' | 'about'): Promise<void> {
+  await page.click('#btn-menu');
+  await page.click(`#tabs [data-tab="${tab}"]`);
 }
 
 /**
@@ -160,7 +172,7 @@ export async function resume(page: Page): Promise<void> {
 
 /** Centro, em píxeis da página, do tile (tx, ty) do ecrã do jogo (30 x 20 tiles). */
 export async function tilePoint(page: Page, tx: number, ty: number): Promise<{ x: number; y: number }> {
-  const box = (await page.locator('#stage').boundingBox())!;
+  const box = (await page.locator('#screen2d').boundingBox())!;
   return { x: box.x + ((tx * 8 + 4) / 240) * box.width, y: box.y + ((ty * 8 + 4) / 160) * box.height };
 }
 

@@ -357,7 +357,8 @@ tiles, onde um teste confirma que a imagem é igual, pixel a pixel, à do core.
   ponta a ponta e só depois a publicação. Versões das ações escolhidas por
   correrem em Node 24 (o Node 20 deixou de existir nos runners em 2026).
 - **Isolamento entre origens:** o Pages não envia os cabeçalhos COOP/COEP de
-  que a memória partilhada precisa; o `coi-serviceworker` acrescenta-os.
+  que a memória partilhada precisa; o service worker acrescenta-os (primeiro o
+  `coi-serviceworker`, depois um próprio: ver a secção 12).
   `e2e/pages.spec.ts` serve `dist/` num subcaminho, sem cabeçalhos, e
   confirma que o site arranca assim.
 - **Um segundo fluxo** (`rebuild.yml`) recompila o core e a demo a partir do
@@ -425,7 +426,46 @@ Descoberto ao abrir o site publicado num browser sem placa gráfica:
   funcionaria sem WebGL e sobreviveria à perda de contexto. Exige mais
   alterações ao core (correr sem contexto gráfico).
 
-## 12. O que falhou e o que não foi testado
+## 12. Mudança de rumo: um leitor de jogos com vista em voxels
+
+A meio do projeto o pedido mudou: em vez de uma maqueta para qualquer jogo
+com perfil feito à mão, um **leitor de GBA para a web e para o iPhone**, para
+jogar deitado com a imagem o maior possível, com tudo o que um emulador
+costuma ter, e uma vista em voxels automática para uma família de jogos de
+aventura. O que segue decide-se a partir daí; onde contradiz o que está atrás,
+vale isto.
+
+### O leitor
+
+- **Biblioteca em vez de "Abrir ROM".** Os jogos ficam guardados na IndexedDB
+  deste dispositivo. A regra original ("fica só no dispositivo e nunca é
+  enviada") mantém-se: o que mudou foi deixar de a pedir a cada visita, que
+  num telemóvel é insuportável. Pede-se ao browser que não apague os dados.
+- **No telemóvel deitado a imagem ocupa a altura toda** e os botões ficam nas
+  margens laterais. A barra desaparece; o menu é um botão pequeno.
+- **iPhone.** O Safari não deixa uma página ficar em ecrã inteiro nem fixar a
+  orientação. A solução é "Adicionar ao ecrã principal", que a app explica.
+  O seletor de ficheiros não filtra extensões no iOS (o filtro escondia os
+  `.gba`). O som usa a categoria "playback" para não depender do botão de
+  silêncio. Os ficheiros saem pela folha de partilha.
+- **Service worker próprio** em vez do `coi-serviceworker` pedido no início.
+  Só pode haver um por página e este tem de fazer as duas coisas: juntar os
+  cabeçalhos de isolamento e guardar o site para funcionar sem rede. O
+  `coi-serviceworker` saiu do repositório.
+- **Funções de emulador**: seis estados por jogo com miniatura e anular o
+  último carregamento, `.sav` dos outros emuladores, avanço rápido com
+  velocidade à escolha, voltar atrás (um estado a cada 4 frames, cerca de
+  40 s), batotas, remendos IPS, UPS e BPS (criam um jogo novo e deixam o
+  original como estava), filtros de imagem, teclas e comando configuráveis,
+  botões do ecrã que se mudam de sítio e de tamanho.
+- **As batotas e o voltar atrás alteram o estado do jogo** porque o jogador o
+  pediu. A regra de não mexer na lógica continua a valer para tudo o que o
+  Relevo faz por iniciativa própria.
+- **Nomes de jogos nunca aparecem.** Título de fábrica: o do cabeçalho do
+  ficheiro do utilizador ou o nome do ficheiro. No código usam-se os códigos
+  de cartucho de quatro letras.
+
+## 13. O que falhou e o que não foi testado
 
 Sem rodeios.
 
@@ -452,11 +492,7 @@ Sem rodeios.
 6. **O binário do core tem nomes de terceiros lá dentro** (o nome da consola,
    fabricantes de comandos na base de dados do SDL). Não aparecem na
    interface nem no código do Relevo, mas estão no ficheiro.
-7. **Recarregar a página obriga a escolher a ROM outra vez.** É a
-   consequência de nunca a guardar. O jogo é retomado do autosave.
-8. **Não funciona sem rede**: o site não é instalável nem guarda os seus
-   ficheiros para uso offline.
-9. **O som usa uma API antiga do browser** (ScriptProcessorNode, através do
+7. **O som usa uma API antiga do browser** (ScriptProcessorNode, através do
    SDL do core). O Chrome avisa que está obsoleta.
 
 ### Não foi testado

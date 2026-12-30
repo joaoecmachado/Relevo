@@ -40,17 +40,22 @@ const FORBIDDEN = new Set([
  * O texto destes ficheiros não é nosso (o core traz, por exemplo, uma base de
  * dados de comandos com os nomes dos fabricantes), por isso não é analisado.
  */
-const THIRD_PARTY_CODE = [/^public\/core\//, /^public\/licenses\//, /^public\/coi-serviceworker\.js$/, /^package-lock\.json$/, /^core\/\.work\//];
-const THIRD_PARTY_IN_SITE = [/^core\//, /^licenses\//, /^coi-serviceworker\.js$/];
+const THIRD_PARTY_CODE = [/^public\/core\//, /^public\/licenses\//, /^package-lock\.json$/, /^core\/\.work\//];
+const THIRD_PARTY_IN_SITE = [/^core\//, /^licenses\//];
 
 /** Binários permitidos no repositório: caminho -> o que é. */
 const ALLOWED_BINARIES: [RegExp, string][] = [
   [/^public\/demo\/relevo-demo\.gba$/, 'homebrew de primeira parte (verificado abaixo)'],
+  [/^public\/demo\/relevo-vila\.gba$/, 'homebrew de primeira parte (verificado abaixo)'],
+  [/^tests\/roms\/vila-[es]\.gba$/, 'o mesmo homebrew noutras disposições de memória (verificado abaixo)'],
+  [/^public\/icons\/icon-(180|192|512)\.png$/, 'ícone de primeira parte, gerado de public/icon.svg'],
   [/^public\/core\/mgba\.wasm$/, 'core mGBA compilado (MPL-2.0), ver core/'],
   [/^docs\/[a-z0-9-]+\.png$/, 'capturas da demo de primeira parte'],
 ];
 const ALLOWED_IN_SITE: [RegExp, string][] = [
   [/^demo\/relevo-demo\.gba$/, 'homebrew de primeira parte'],
+  [/^demo\/relevo-vila\.gba$/, 'homebrew de primeira parte'],
+  [/^icons\/icon-(180|192|512)\.png$/, 'ícone de primeira parte'],
   [/^core\/mgba\.wasm$/, 'core mGBA compilado'],
   [/^assets\/archivo-[A-Za-z0-9_-]+\.woff2$/, 'tipo de letra Archivo (OFL-1.1)'],
 ];
@@ -142,22 +147,30 @@ if (existsSync(dist)) {
   walk(dist);
 }
 
-// 2: a demo é mesmo o homebrew do repositório
-const demoPath = join(root, 'public/demo/relevo-demo.gba');
-if (existsSync(demoPath)) {
-  const rom = readFileSync(demoPath);
+// 2: as ROMs são mesmo os homebrews do repositório
+const ROMS: [string, string, string][] = [
+  ['public/demo/relevo-demo.gba', 'RELEVO DEMO', 'RLVD'],
+  ['public/demo/relevo-vila.gba', 'RELEVO VILA', 'RLVF'],
+  ['tests/roms/vila-e.gba', 'RELEVO VILA', 'RLVE'],
+  ['tests/roms/vila-s.gba', 'RELEVO VILA', 'RLVS'],
+];
+for (const [rel, wantTitle, wantCode] of ROMS) {
+  const path = join(root, rel);
+  if (!existsSync(path)) {
+    problems.push(`${rel}: em falta`);
+    continue;
+  }
+  const rom = readFileSync(path);
   const title = rom.subarray(0xa0, 0xac).toString('latin1').replace(/\0+$/, '');
   const code = rom.subarray(0xac, 0xb0).toString('latin1');
-  if (title !== 'RELEVO DEMO' || code !== 'RLVD') problems.push(`public/demo/relevo-demo.gba: cabeçalho inesperado ("${title}", "${code}")`);
+  if (title !== wantTitle || code !== wantCode) problems.push(`${rel}: cabeçalho inesperado ("${title}", "${code}")`);
   // a zona onde os jogos comerciais levam o logótipo do fabricante tem de estar a zeros
-  if (rom.subarray(0x04, 0xa0).some((b) => b !== 0)) problems.push('public/demo/relevo-demo.gba: a zona do logótipo do cabeçalho não está a zeros');
-  const sha = createHash('sha256').update(rom).digest('hex');
-  const profile = JSON.parse(readFileSync(join(root, 'src/profiles/builtin/relevo-demo.json'), 'utf8')) as { rom?: { sha256?: string } };
-  if (profile.rom?.sha256 !== sha) problems.push('public/demo/relevo-demo.gba: o hash não coincide com o do perfil embutido (corre "npm run homebrew")');
-  if (rom.length > 262144) problems.push('public/demo/relevo-demo.gba: maior do que o esperado para a demo');
-} else {
-  problems.push('public/demo/relevo-demo.gba: em falta');
+  if (rom.subarray(0x04, 0xa0).some((b) => b !== 0)) problems.push(`${rel}: a zona do logótipo do cabeçalho não está a zeros`);
+  if (rom.length > 262144) problems.push(`${rel}: maior do que o esperado para um homebrew`);
 }
+const demoSha = createHash('sha256').update(readFileSync(join(root, ROMS[0]![0]))).digest('hex');
+const demoProfile = JSON.parse(readFileSync(join(root, 'src/profiles/builtin/relevo-demo.json'), 'utf8')) as { rom?: { sha256?: string } };
+if (demoProfile.rom?.sha256 !== demoSha) problems.push('public/demo/relevo-demo.gba: o hash não coincide com o do perfil embutido (corre "npm run homebrew")');
 
 if (problems.length > 0) {
   console.error(`Encontrado conteúdo que não pode estar no repositório ou no site:\n- ${problems.join('\n- ')}`);

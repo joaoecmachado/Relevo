@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { openApp, playAndSaveInGame, resume, UNKNOWN_ROM } from './helpers';
+import { openApp, playAndSaveInGame, resume, UNKNOWN_ROM, openMenu } from './helpers';
 
 /** Procura uma sequência de bytes dentro de outra. */
 function contains(haystack: Uint8Array, needle: Uint8Array): boolean {
@@ -10,11 +10,12 @@ function contains(haystack: Uint8Array, needle: Uint8Array): boolean {
 /**
  * Bocados de código da ROM. O código corre diretamente do cartucho e nunca é
  * copiado para a RAM, por isso não pode aparecer num save state — se aparecer
- * em algum sítio, é porque a ROM foi guardada.
+ * em algum sítio, é porque a ROM lá foi parar. O único sítio onde pode estar
+ * é a biblioteca de jogos deste dispositivo.
  */
 const ROM_CODE = [0xc0, 0x400, 0x1000].map((at) => UNKNOWN_ROM.subarray(at, at + 64));
 
-test('a ROM não é enviada para lado nenhum nem fica guardada', async ({ page, baseURL }) => {
+test('a ROM não é enviada para lado nenhum e só fica guardada na biblioteca do dispositivo', async ({ page, baseURL }) => {
   const origin = new URL(baseURL!).origin;
   const requests: { url: string; method: string; hasBody: boolean }[] = [];
   const sockets: string[] = [];
@@ -33,7 +34,7 @@ test('a ROM não é enviada para lado nenhum nem fica guardada', async ({ page, 
   await page.click('#btn-mark-screen');
   await page.keyboard.press('Escape');
   await page.evaluate(() => window.__relevo.app.autosave());
-  await page.click('#btn-menu');
+  await openMenu(page, 'files');
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#m-export')]);
   const exported = new Uint8Array(readFileSync((await download.path())!));
   expect(download.suggestedFilename()).toMatch(/\.relevo$/);
@@ -92,6 +93,30 @@ test('a ROM não é enviada para lado nenhum nem fica guardada', async ({ page, 
   expect(stored.out.some((entry) => entry.where.startsWith('indexeddb:relevo/autosave')), 'o autosave devia existir').toBe(true);
   for (const entry of stored.out) {
     const bytes = Uint8Array.from(entry.bytes);
+    if (entry.where.startsWith('indexeddb:relevo/roms')) continue;
     for (const code of ROM_CODE) expect(contains(bytes, code), `${entry.where} não pode ter a ROM`).toBe(false);
   }
+  expect(stored.out.some((entry) => entry.where.startsWith('indexeddb:relevo/roms')), 'o jogo fica na biblioteca').toBe(true);
+
+  // 4. tirar o jogo da biblioteca apaga-o mesmo
+  await page.evaluate(() => window.__relevo.leave());
+  await page.click('.game-more');
+  await page.click('#g-delete');
+  await page.click('#confirm-ok');
+  await expect(page.locator('.game')).toHaveCount(0);
+  const left = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open('relevo');
+      request.onsuccess = () => resolve(request.result);
+    });
+    const count = (name: string) =>
+      new Promise<number>((resolve) => {
+        const request = db.transaction(name).objectStore(name).count();
+        request.onsuccess = () => resolve(request.result);
+      });
+    const out = { roms: await count('roms'), games: await count('games'), autosave: await count('autosave') };
+    db.close();
+    return out;
+  });
+  expect(left).toEqual({ roms: 0, games: 0, autosave: 0 });
 });

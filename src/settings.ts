@@ -1,4 +1,5 @@
 /** Definições da app, guardadas neste dispositivo. */
+import type { KeyBinds, PadBinds } from './input/actions';
 import { store } from './saves/store';
 
 export type Quality = 'auto' | 'high' | 'medium' | 'low';
@@ -12,8 +13,12 @@ export interface Effects {
   dof: boolean;
 }
 
-/** Câmara da vista 3D: baixa e atrás da personagem, ou a maqueta vista de cima. */
+/** Câmara da vista 3D por perfis: baixa e atrás da personagem, ou a maqueta vista de cima. */
 export type CameraChoice = 'follow' | 'model';
+export type Filter = 'sharp' | 'smooth' | 'lcd';
+export type Orientation = 'landscape' | 'portrait';
+/** Desvio de cada botão do ecrã, em percentagem da largura e da altura da janela. */
+export type PadLayout = Record<string, [number, number]>;
 
 export interface Settings {
   view: '2d' | '3d';
@@ -26,6 +31,20 @@ export interface Settings {
   volume: number;
   /** null = decidir pelo tipo de dispositivo */
   showPad: boolean | null;
+  speed: number;
+  rewind: boolean;
+  filter: Filter;
+  colors: boolean;
+  integer: boolean;
+  /** Inclinação da câmara dos voxels: graus entre o chão e a direção em que ela olha. */
+  tilt: number;
+  /** Distância da câmara dos voxels, em percentagem. */
+  zoom: number;
+  padSize: number;
+  padOpacity: number;
+  padLayout: Record<Orientation, PadLayout>;
+  keys: KeyBinds;
+  pad: PadBinds;
 }
 
 export function defaultSettings(): Settings {
@@ -41,6 +60,18 @@ export function defaultSettings(): Settings {
     showFps: false,
     volume: 0.8,
     showPad: null,
+    speed: 3,
+    rewind: true,
+    filter: 'sharp',
+    colors: false,
+    integer: false,
+    tilt: 35,
+    zoom: 100,
+    padSize: 100,
+    padOpacity: 55,
+    padLayout: { landscape: {}, portrait: {} },
+    keys: {},
+    pad: {},
   };
 }
 
@@ -51,7 +82,12 @@ export async function loadSettings(): Promise<Settings> {
   try {
     const saved = await store.getSetting<Partial<Settings>>(KEY);
     if (saved && typeof saved === 'object') {
-      const merged = { ...base, ...saved, fx: { ...base.fx, ...(saved.fx ?? {}) } };
+      const merged: Settings = {
+        ...base,
+        ...saved,
+        fx: { ...base.fx, ...(saved.fx ?? {}) },
+        padLayout: { ...base.padLayout, ...(saved.padLayout ?? {}) },
+      };
       if (merged.camera !== 'follow' && merged.camera !== 'model') merged.camera = base.camera;
       return merged;
     }

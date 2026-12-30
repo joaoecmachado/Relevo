@@ -1,0 +1,636 @@
+/**
+ * Relevo Vila — gerador de gráficos e mapas. Tudo desenhado por código para
+ * este projeto (licença MIT), sem gráficos de terceiros.
+ *
+ * A vila existe para testar a vista em voxels: guarda os mapas em metatiles
+ * de 16x16 com colisão e elevação, tilesets primário e secundário, ligações
+ * entre mapas e personagens em estruturas com a mesma forma que os jogos de
+ * aventura deste sistema usam. Cada mapa é desenhado inteiro em duas telas
+ * (chão e objetos) e depois cortado em metatiles.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
+import { ACCENTED, G } from '../font';
+
+const here = dirname(fileURLToPath(import.meta.url));
+/** F, E ou S: as três disposições de memória que o leitor conhece. */
+const VARIANT = process.argv[2] ?? 'F';
+const out = join(here, '..', 'build', `vila-${VARIANT}`);
+mkdirSync(out, { recursive: true });
+
+const rgb15 = (hex: string): number => {
+  const n = parseInt(hex.slice(1), 16);
+  return ((n >> 19) & 31) | (((n >> 11) & 31) << 5) | (((n >> 3) & 31) << 10);
+};
+
+// ------------------------------------------------------------------ paletas
+
+const PALS: string[][] = [];
+const GROUND = (PALS[0] = ['#7fc8e8', '#63bf6c', '#52ad5d', '#7dd083', '#e8d6a6', '#d6bf8a', '#f5e9c6', '#b99c69', '#3f9450', '#2d7542', '#98e48f', '#e65b5b', '#f8d34c', '#ffffff', '#c7404e', '#2a5538']);
+PALS[1] = ['#000000', '#1c4630', '#2b7440', '#3d944c', '#5cb657', '#8bd56b', '#573820', '#83552e', '#a8763e', '#b8ec8c', '#245c38'];
+PALS[2] = ['#000000', '#3f7dd4', '#5a99e4', '#8ac0f4', '#d8edff', '#2f61b0', '#80603c', '#a98454', GROUND[1]!, GROUND[2]!, '#c9a878'];
+PALS[3] = ['#000000', '#2b2633', '#f2ebda', '#dacfb7', '#b7aa90', '#cb4b3e', '#a93b34', '#e66c57', '#7c2b2b', '#72b7ea', '#3d79ba', '#8b5b35', '#6a4226', '#eac25c', '#ffffff', '#8f8675'];
+PALS[4] = [...PALS[3]!];
+PALS[4]!.splice(5, 4, '#4b76cb', '#3a5da8', '#7199e6', '#28427d');
+PALS[5] = ['#000000', '#473933', '#8a7163', '#a58977', '#c3a791', '#6a554a', GROUND[1]!, GROUND[2]!, GROUND[3]!, '#989aa5', '#c5c6d0', '#686a77', '#e3e4ea'];
+PALS[6] = ['#000000', '#472d1b', '#875831', '#b37d48', '#d5a569', '#f2ebda', '#2b2633', '#e65b5b'];
+PALS[7] = ['#000000', '#2b2633', '#dbbb8c', '#caa774', '#ebd1a5', '#e8e2f1', '#d0c7de', '#a89cbe', '#b7543f', '#da795d', '#8b5b35', '#b37d48', '#6a4226', '#5cb657', '#3d7f4b', '#72b7ea'];
+PALS[8] = ['#000000', '#5a2a1a', '#a8481f', '#cf6a24', '#e8923a', '#f8c25a', '#573820', '#83552e', '#a8763e', '#ffe08a', '#7c3a1c'];
+const NUM_PRIMARY_PALS = VARIANT === 'F' ? 7 : 6;
+const PRIMARY = VARIANT === 'F' ? 640 : 512;
+
+// -------------------------------------------------------------------- telas
+
+/** Imagem com a cor como banco*16 + índice; 0 = transparente. */
+class Canvas {
+  readonly px: Uint16Array;
+  constructor(readonly w: number, readonly h: number) {
+    this.px = new Uint16Array(w * h);
+  }
+  set(x: number, y: number, bank: number, c: number): void {
+    x = Math.floor(x);
+    y = Math.floor(y);
+    if (x >= 0 && y >= 0 && x < this.w && y < this.h) this.px[y * this.w + x] = c === 0 ? 0 : bank * 16 + c;
+  }
+  get(x: number, y: number): number {
+    return x >= 0 && y >= 0 && x < this.w && y < this.h ? this.px[y * this.w + x]! : 0;
+  }
+  rect(x: number, y: number, w: number, h: number, bank: number, c: number): void {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.set(x + i, y + j, bank, c);
+  }
+}
+
+const noise = (x: number, y: number, seed = 0): number => {
+  let n = (x * 374761393 + y * 668265263 + seed * 2147483647) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+};
+
+// ----------------------------------------------------------------- desenhos
+
+function grassCell(c: Canvas, cx: number, cy: number, variant: number): void {
+  c.rect(cx * 16, cy * 16, 16, 16, 0, 1);
+  const tufts: [number, number][] = variant === 0 ? [] : variant === 1 ? [[3, 4], [10, 11]] : [[9, 3], [2, 12]];
+  for (const [x, y] of tufts) {
+    for (const [dx, dy, k] of [[0, 1, 2], [1, 0, 2], [2, 1, 2], [3, 0, 2], [4, 1, 2], [1, 1, 3], [3, 1, 3]] as const) c.set(cx * 16 + x + dx, cy * 16 + y + dy, 0, k);
+  }
+}
+
+function flowerCell(c: Canvas, cx: number, cy: number): void {
+  grassCell(c, cx, cy, 0);
+  for (const [x, y, k] of [[3, 3, 11], [11, 5, 12], [6, 11, 11], [13, 12, 12]] as const) {
+    for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1]] as const) c.set(cx * 16 + x + dx, cy * 16 + y + dy, 0, k);
+    c.set(cx * 16 + x, cy * 16 + y, 0, 13);
+    c.set(cx * 16 + x, cy * 16 + y + 2, 0, 8);
+  }
+}
+
+function tallGrassCell(c: Canvas, cx: number, cy: number): void {
+  c.rect(cx * 16, cy * 16, 16, 16, 0, 2);
+  for (const [ox, oy] of [[0, 0], [8, 0], [4, 8], [12, 8]] as const) {
+    for (let i = 0; i < 8; i++) {
+      const lean = i < 4 ? i : 7 - i;
+      const top = 6 - lean * 1.6;
+      for (let y = Math.floor(top); y < 8; y++) {
+        const k = y === Math.floor(top) ? 10 : i === 3 || i === 4 ? 1 : y > 5 ? 9 : 8;
+        c.set(cx * 16 + ((ox + i) & 15), cy * 16 + oy + y, 0, k);
+      }
+    }
+  }
+}
+
+/** Caminho com rebordo onde o vizinho não é caminho. `at` diz se (x, y) é caminho. */
+function pathCell(c: Canvas, cx: number, cy: number, at: (x: number, y: number) => boolean): void {
+  grassCell(c, cx, cy, 0);
+  const n = at(cx, cy - 1), s = at(cx, cy + 1), w = at(cx - 1, cy), e = at(cx + 1, cy);
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      const d = Math.min(n ? 9 : y, s ? 9 : 15 - y, w ? 9 : x, e ? 9 : 15 - x);
+      const corner = (!n && !w && x + y < 5) || (!n && !e && 15 - x + y < 5) || (!s && !w && x + 15 - y < 5) || (!s && !e && 30 - x - y < 5);
+      if (d < 1 || corner) continue;
+      const speck = noise(x, y, 7);
+      c.set(cx * 16 + x, cy * 16 + y, 0, d < 2 ? 7 : speck > 0.94 ? 6 : speck < 0.06 ? 5 : 4);
+    }
+  }
+}
+
+function waterCell(c: Canvas, cx: number, cy: number, at: (x: number, y: number) => boolean): void {
+  const n = at(cx, cy - 1), s = at(cx, cy + 1), w = at(cx - 1, cy), e = at(cx + 1, cy);
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      const d = Math.min(n ? 9 : y / 1.6, s ? 9 : 15 - y, w ? 9 : x, e ? 9 : 15 - x);
+      const wave = (x + (y >> 2) * 5) % 16;
+      let k = (y & 3) === 1 && wave > 2 && wave < 7 ? 3 : (y & 3) === 2 && wave > 8 && wave < 12 ? 2 : 1;
+      if (d < 1) k = 8;
+      else if (d < 2) k = !n && y < 5 ? 7 : 6;
+      else if (d < 3.2) k = !n && y < 6 ? 6 : 4;
+      c.set(cx * 16 + x, cy * 16 + y, 2, k);
+    }
+  }
+}
+
+/** Árvore: 32 px de largo, base em (x, y); a copa sobe 42 px. */
+function tree(c: Canvas, x: number, y: number, bank: number): void {
+  for (let j = 0; j < 9; j++) for (let i = 12; i < 20; i++) c.set(x + i, y - 9 + j, bank, i === 12 || i === 19 ? 1 : i < 15 ? 8 : i < 17 ? 7 : 6);
+  // três saias de folhagem, da de baixo para a de cima
+  const skirts: [number, number, number][] = [[6, 27, 15], [16, 23, 12.5], [27, 16, 8.5]];
+  for (const [low, height, half] of skirts) {
+    for (let j = 0; j < height; j++) {
+      const t = j / height;
+      const r = half * Math.pow(1 - t, 0.62);
+      for (let i = -Math.ceil(r); i <= Math.ceil(r); i++) {
+        if (Math.abs(i + 0.5) > r) continue;
+        const py = y - low - j;
+        const edge = Math.abs(i + 0.5) > r - 1.1 || j === 0;
+        const light = -i / half + (j / height) * 0.9 + (noise(i, j, half) - 0.5) * 0.7;
+        const k = edge ? 1 : j < 3 ? 10 : light > 0.95 ? 9 : light > 0.55 ? 5 : light > 0.1 ? 4 : light > -0.35 ? 3 : 2;
+        c.set(x + 16 + i, py, bank, k);
+      }
+    }
+  }
+}
+
+/** Casa: `w` metatiles de largo, paredes de 2 e telhado de 3; base em (x, y). */
+function house(c: Canvas, x: number, y: number, w: number, bank: number, door: number): void {
+  const px = w * 16;
+  const wall = 30;
+  const roof = 44;
+  for (let j = 0; j < wall; j++) {
+    for (let i = 2; i < px - 2; i++) {
+      const edge = i === 2 || i === px - 3 || j === 0;
+      c.set(x + i, y - 1 - j, bank, edge ? 1 : j < 4 ? 15 : j > wall - 5 ? 4 : (j & 7) === 7 ? 3 : 2);
+    }
+  }
+  for (let k = 0; k < w; k++) {
+    if (k === door) continue;
+    const wx = x + k * 16 + 3;
+    const wy = y - 23;
+    for (let j = 0; j < 12; j++) for (let i = 0; i < 11; i++) c.set(wx + i, wy + j, bank, i === 0 || j === 0 || i === 10 || j === 11 ? 1 : i === 5 ? 14 : i + j < 8 ? 9 : 10);
+  }
+  const dx = x + door * 16 + 2;
+  for (let j = 0; j < 20; j++) for (let i = 0; i < 12; i++) c.set(dx + i, y - 1 - j, bank, i === 0 || i === 11 || j === 19 ? 1 : i === 9 && j === 9 ? 13 : i < 3 ? 12 : 11);
+  for (let j = 0; j < roof; j++) {
+    for (let i = 0; i < px; i++) {
+      const inset = j > roof - 6 ? (j - roof + 6) >> 1 : 0;
+      if (i < inset || i >= px - inset) continue;
+      const row = Math.floor(j / 6);
+      const tile = (i + (row & 1) * 5) % 10;
+      const edge = i === inset || i === px - inset - 1 || j === 0 || j === roof - 1;
+      c.set(x + i, y - wall - j, bank, edge ? 1 : j % 6 === 0 ? 8 : tile === 0 ? 6 : j > roof - 8 ? 7 : j % 6 === 5 ? 7 : 5);
+    }
+  }
+}
+
+function fence(c: Canvas, cx: number, cy: number): void {
+  const x = cx * 16, y = cy * 16;
+  for (const yy of [6, 10]) for (let i = 0; i < 16; i++) { c.set(x + i, y + yy, 6, 4); c.set(x + i, y + yy + 1, 6, 2); c.set(x + i, y + yy + 2, 6, 1); }
+  for (const px of [2, 10]) for (let j = 2; j < 15; j++) for (let i = 0; i < 4; i++) c.set(x + px + i, y + j, 6, i === 0 || i === 3 || j === 2 || j === 14 ? 1 : i === 1 ? 4 : 3);
+}
+
+function sign(c: Canvas, cx: number, cy: number): void {
+  const x = cx * 16, y = cy * 16;
+  for (let j = 9; j < 16; j++) for (let i = 6; i < 10; i++) c.set(x + i, y + j, 6, i === 6 || i === 9 ? 1 : 2);
+  for (let j = 1; j < 11; j++) for (let i = 1; i < 15; i++) c.set(x + i, y + j, 6, i === 1 || i === 14 || j === 1 || j === 10 ? 1 : (j === 4 || j === 7) && i > 3 && i < 12 ? 6 : 4);
+}
+
+function rock(c: Canvas, cx: number, cy: number): void {
+  for (let j = 0; j < 14; j++) {
+    for (let i = 0; i < 16; i++) {
+      const d = Math.hypot((i - 7.5) / 7.6, (j - 7.5) / 6.6);
+      if (d > 1) continue;
+      const light = (8 - i) / 10 + (6 - j) / 8;
+      c.set(cx * 16 + i, cy * 16 + 1 + j, 5, d > 0.86 ? 11 : light > 0.8 ? 12 : light > 0.1 ? 10 : 9);
+    }
+  }
+}
+
+/** Degrau que se salta para sul. */
+function ledge(c: Canvas, cx: number, cy: number, first: boolean, last: boolean): void {
+  for (let j = 0; j < 16; j++) {
+    for (let i = 0; i < 16; i++) {
+      if ((first && i < 2) || (last && i > 13)) { c.set(cx * 16 + i, cy * 16 + j, 5, 6); continue; }
+      c.set(cx * 16 + i, cy * 16 + j, 5, j < 7 ? 6 : j === 7 ? 8 : j < 13 ? ((i + (j >> 1) * 3) % 7 === 0 ? 5 : j < 10 ? 3 : 2) : j === 13 ? 1 : 7);
+    }
+  }
+}
+
+/** Falésia: `face` linhas de rocha por baixo de um rebordo de relva. */
+function cliffCell(c: Canvas, cx: number, cy: number, part: 'top' | 'face' | 'base' | 'left' | 'right'): void {
+  for (let j = 0; j < 16; j++) {
+    for (let i = 0; i < 16; i++) {
+      let k: number;
+      const crack = noise((cx * 16 + i) >> 2, j >> 1, 3);
+      const stone = (i + (j >> 2) * 5) % 11 === 0 ? 5 : crack > 0.7 ? 4 : crack < 0.25 ? 2 : 3;
+      if (part === 'top') k = j < 8 ? 6 : j === 8 ? 8 : j === 9 ? 1 : stone;
+      else if (part === 'left') k = i > 9 ? 6 : i === 9 ? 8 : i < 2 ? 1 : stone;
+      else if (part === 'right') k = i < 6 ? 6 : i === 6 ? 8 : i > 13 ? 1 : stone;
+      else k = part === 'base' && j > 13 ? 1 : stone;
+      c.set(cx * 16 + i, cy * 16 + j, 5, k);
+    }
+  }
+}
+
+function stairs(c: Canvas, cx: number, cy: number): void {
+  for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) c.set(cx * 16 + i, cy * 16 + j, 5, i === 0 || i === 15 ? 1 : (j & 3) === 3 ? 5 : (j & 3) === 0 ? 4 : 3);
+}
+
+// -------------------------------------------------------------------- mapas
+
+const MB = { TALL_GRASS: 2, WATER: VARIANT === 'F' ? 0x15 : 0x10, SIGN: VARIANT === 'F' ? 0x84 : 0, DOOR: 0x69, JUMP_SOUTH: 0x3b, EXIT: 0x65 };
+
+interface Cell { solid: boolean; elevation: number; behavior: number; over: boolean }
+
+interface MapDef {
+  name: string;
+  w: number;
+  h: number;
+  ground: Canvas;
+  objects: Canvas;
+  cells: Cell[];
+}
+
+function newMap(name: string, w: number, h: number): MapDef {
+  return { name, w, h, ground: new Canvas(w * 16, h * 16), objects: new Canvas(w * 16, h * 16), cells: Array.from({ length: w * h }, () => ({ solid: false, elevation: 3, behavior: 0, over: false })) };
+}
+
+/**
+ * Desenha um mapa a partir de letras:
+ *  . relva  , flores  ; relva alta  = caminho  ~ água  T árvore (canto superior esquerdo do seu bloco de 2x2 sólido)
+ *  t resto da árvore  R casa vermelha  B casa azul (canto superior esquerdo do bloco sólido 5x4)  r resto da casa
+ *  F cerca  S placa  O pedra  L degrau  # falésia (rebordo)  % falésia (face)  & face de baixo  [ ] lados  H escadas  ^ planalto
+ */
+function draw(map: MapDef, rows: string[], treeBank: number): void {
+  if (rows.length !== map.h) throw new Error(`${map.name}: ${rows.length} linhas em vez de ${map.h}`);
+  const at = (x: number, y: number) => rows[Math.min(map.h - 1, Math.max(0, y))]![Math.min(map.w - 1, Math.max(0, x))]!;
+  rows.forEach((row, y) => {
+    if (row.length !== map.w) throw new Error(`${map.name}: a linha ${y} tem ${row.length} colunas em vez de ${map.w}`);
+    for (let x = 0; x < map.w; x++) {
+      const k = row[x]!;
+      const cell = map.cells[y * map.w + x]!;
+      const plain = '.^'.includes(k) ? Math.floor(noise(x, y, 11) * 3) : 0;
+      if (k === '=') pathCell(map.ground, x, y, (a, b) => '=HD'.includes(at(a, b)));
+      else if (k === '~') { waterCell(map.ground, x, y, (a, b) => at(a, b) === '~'); cell.solid = true; cell.elevation = 1; cell.behavior = MB.WATER; }
+      else if (k === ',') flowerCell(map.ground, x, y);
+      else if (k === ';') { tallGrassCell(map.ground, x, y); cell.behavior = MB.TALL_GRASS; }
+      else grassCell(map.ground, x, y, plain);
+      if ('TtRBrFSO#%&[]'.includes(k)) cell.solid = true;
+      if (k === '^') cell.elevation = 4;
+      if (k === 'H') { stairs(map.ground, x, y); cell.elevation = 0; }
+      if (k === 'F') fence(map.objects, x, y);
+      if (k === 'S') { sign(map.objects, x, y); cell.behavior = MB.SIGN; }
+      if (k === 'O') rock(map.objects, x, y);
+      if (k === 'L') { ledge(map.ground, x, y, at(x - 1, y) !== 'L', at(x + 1, y) !== 'L'); cell.solid = true; cell.behavior = MB.JUMP_SOUTH; }
+      if (k === '#') cliffCell(map.ground, x, y, 'top');
+      if (k === '%') cliffCell(map.ground, x, y, 'face');
+      if (k === '&') cliffCell(map.ground, x, y, 'base');
+      if (k === '[') cliffCell(map.ground, x, y, 'left');
+      if (k === ']') cliffCell(map.ground, x, y, 'right');
+      if (k === 'R' || k === 'B') {
+        const bank = k === 'R' ? 3 : 4;
+        house(map.objects, x * 16, (y + 4) * 16, 5, bank, 2);
+        for (let i = 0; i < 5; i++) map.cells[(y - 1) * map.w + x + i]!.over = true;
+        map.cells[(y + 3) * map.w + x + 2]!.behavior = MB.DOOR;
+      }
+    }
+  });
+  // árvores de norte para sul: as da frente tapam as de trás
+  rows.forEach((row, y) => {
+    for (let x = 0; x < map.w; x++) {
+      if (row[x] !== 'T') continue;
+      tree(map.objects, x * 16, (y + 2) * 16, treeBank);
+      for (const i of [0, 1]) {
+        const above = map.cells[(y - 1) * map.w + x + i];
+        if (above && !above.solid) above.over = true;
+      }
+    }
+  });
+}
+
+/** Árvores de 2x2 a encher um retângulo de letras. */
+function plant(rows: string[], x0: number, y0: number, nx: number, ny: number): void {
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    for (const [dx, dy, k] of [[0, 0, 'T'], [1, 0, 't'], [0, 1, 't'], [1, 1, 't']] as const) {
+      const y = y0 + j * 2 + dy, x = x0 + i * 2 + dx;
+      rows[y] = rows[y]!.slice(0, x) + k + rows[y]!.slice(x + 1);
+    }
+  }
+}
+function put(rows: string[], x: number, y: number, block: string[]): void {
+  block.forEach((b, j) => (rows[y + j] = rows[y + j]!.slice(0, x) + b + rows[y + j]!.slice(x + b.length)));
+}
+const HOUSE = (k: string) => [`${k}rrrr`, 'rrrrr', 'rrrrr', 'rrrrr'];
+
+const W = 40, H = 36;
+const town = newMap('vila', W, H);
+{
+  const rows = Array.from({ length: H }, () => '.'.repeat(W));
+  plant(rows, 0, 0, 2, 18);
+  plant(rows, 36, 0, 2, 18);
+  plant(rows, 4, 32, 16, 2);
+  plant(rows, 4, 0, 6, 2);
+  plant(rows, 22, 0, 7, 2);
+  for (let y = 0; y < 30; y++) put(rows, 18, y, ['===']);
+  put(rows, 7, 13, ['='.repeat(27)]);
+  put(rows, 7, 14, ['='.repeat(27)]);
+  put(rows, 8, 8, HOUSE('R'));
+  put(rows, 10, 12, ['=']);
+  put(rows, 25, 8, HOUSE('B'));
+  put(rows, 27, 12, ['=']);
+  put(rows, 14, 12, ['S']);
+  put(rows, 5, 17, ['FFFFFFFF', 'F,,,,,,.', 'F,,,,,,.', 'F,,,,,,.', 'FFFFFFFF']);
+  put(rows, 24, 18, ['.~~~~~~~..', '~~~~~~~~~.', '~~~~~~~~~~', '~~~~~~~~~~', '.~~~~~~~~.', '..~~~~~~..']);
+  put(rows, 22, 27, [';;;;;;;;', ';;;;;;;;', ';;;;;;;;']);
+  put(rows, 6, 24, ['LLLLLLLLL']);
+  put(rows, 33, 16, ['O']);
+  put(rows, 16, 22, ['O']);
+  put(rows, 7, 28, ['OO']);
+  plant(rows, 12, 27, 1, 1);
+  plant(rows, 32, 26, 1, 1);
+  plant(rows, 21, 5, 1, 1);
+  plant(rows, 15, 6, 1, 1);
+  draw(town, rows, 1);
+}
+
+const route = newMap('estrada', W, H);
+{
+  const rows = Array.from({ length: H }, () => '.'.repeat(W));
+  plant(rows, 0, 0, 2, 18);
+  plant(rows, 36, 0, 2, 18);
+  plant(rows, 4, 0, 16, 2);
+  plant(rows, 4, 32, 6, 2);
+  plant(rows, 22, 32, 7, 2);
+  for (let y = 16; y < H; y++) put(rows, 18, y, ['===']);
+  put(rows, 8, 6, ['^'.repeat(24), '^'.repeat(24), '^'.repeat(24), '^'.repeat(24)]);
+  put(rows, 7, 6, ['[', '[', '[', '[']);
+  put(rows, 32, 6, [']', ']', ']', ']']);
+  put(rows, 7, 10, ['#'.repeat(26), '%'.repeat(26), '&'.repeat(26)]);
+  put(rows, 18, 10, ['HHH', 'HHH', 'HHH']);
+  put(rows, 18, 13, ['===', '===', '===']);
+  put(rows, 6, 18, [';;;;;;;;;', ';;;;;;;;;', ';;;;;;;;;', ';;;;;;;;;']);
+  put(rows, 24, 19, ['LLLLLLLL']);
+  put(rows, 25, 25, ['O', '.', 'O']);
+  plant(rows, 26, 14, 4, 1);
+  plant(rows, 7, 25, 3, 1);
+  plant(rows, 12, 7, 1, 1);
+  plant(rows, 25, 7, 1, 1);
+  draw(route, rows, 8);
+}
+
+const room = newMap('sala', 11, 9);
+{
+  const { ground: g, objects: o, cells } = room;
+  const solid = (x: number, y: number, b = 0) => { const c = cells[y * 11 + x]!; c.solid = true; c.behavior = b; };
+  for (let y = 0; y < 9; y++) for (let x = 0; x < 11; x++) {
+    if (y < 2) {
+      for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) {
+        const yy = y * 16 + j;
+        g.set(x * 16 + i, yy, 7, yy < 2 || yy === 31 ? 1 : yy > 26 ? 7 : (i & 7) === 0 ? 6 : 5);
+      }
+      solid(x, y);
+    } else {
+      for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) g.set(x * 16 + i, y * 16 + j, 7, (j & 7) === 7 ? 3 : (i + (j >> 3) * 6) % 16 === 0 ? 3 : (j & 7) === 0 ? 4 : 2);
+    }
+  }
+  for (let y = 4 * 16; y < 7 * 16; y++) for (let x = 3 * 16; x < 8 * 16; x++) g.set(x, y, 7, x < 50 || x > 125 || y < 66 || y > 109 ? 9 : 8);
+  const box = (x: number, y: number, w: number, h: number, front: number) => {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const edge = i === 0 || i === w - 1 || j === 0 || j === h - 1 || j === h - front;
+      o.set(x + i, y + j, 7, edge ? 1 : j < h - front ? 11 : 10);
+    }
+  };
+  box(4 * 16 + 1, 4 * 16 + 4, 46, 26, 8);
+  for (const x of [4, 5, 6]) solid(x, 5, 0), solid(x, 4, 0);
+  box(16, 8, 30, 38, 28);
+  for (let r = 0; r < 3; r++) for (let i = 0; i < 26; i++) for (let j = 0; j < 6; j++) o.set(18 + i, 21 + r * 8 + j, 7, j === 5 ? 1 : [8, 13, 15, 9, 14][(i * 7 + r) % 5]!);
+  solid(1, 2); solid(2, 2);
+  for (let j = 0; j < 26; j++) for (let i = 0; i < 16; i++) {
+    const d = Math.hypot((i - 7.5) / 7.5, (j - 9) / 9);
+    if (d < 1) o.set(9 * 16 + i, 2 * 16 - 10 + j, 7, d > 0.85 ? 14 : (i + j) % 5 === 0 ? 14 : 13);
+    else if (j > 15 && i > 3 && i < 12) o.set(9 * 16 + i, 2 * 16 - 10 + j, 7, i === 4 || i === 11 || j === 25 ? 1 : 9);
+  }
+  solid(9, 2);
+  cells[8 * 11 + 5]!.behavior = MB.EXIT;
+  for (let x = 0; x < 11; x++) if (x !== 5) solid(x, 8);
+  for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) g.set(5 * 16 + i, 8 * 16 + j, 7, j > 12 ? 1 : 9);
+}
+
+// ---------------------------------------------------------------- metatiles
+
+class Tileset {
+  tiles: Uint8Array[] = [];
+  private index = new Map<string, number>();
+  metatiles: number[][] = [];
+  attributes: number[] = [];
+  constructor(readonly base: number, readonly metaBase: number) {}
+  add(px: Uint8Array): { tile: number; flip: number } {
+    for (const flip of [0, 1, 2, 3]) {
+      const key = flipped(px, flip).join();
+      const found = this.index.get(key);
+      if (found !== undefined) return { tile: found, flip };
+    }
+    this.index.set(px.join(), this.tiles.length + this.base);
+    this.tiles.push(px);
+    return { tile: this.tiles.length - 1 + this.base, flip: 0 };
+  }
+}
+function flipped(px: Uint8Array, flip: number): Uint8Array {
+  return px.map((_, i) => px[(flip & 2 ? 7 - (i >> 3) : i >> 3) * 8 + (flip & 1 ? 7 - (i & 7) : i & 7)]!);
+}
+
+const primary = new Tileset(0, 0);
+primary.add(new Uint8Array(64));
+const secondaryTown = new Tileset(PRIMARY, PRIMARY);
+const secondaryRoute = new Tileset(PRIMARY, PRIMARY);
+const secondaryRoom = new Tileset(PRIMARY, PRIMARY);
+
+/** Entrada de tilemap do quadrante (qx, qy) de uma célula. */
+function entryOf(c: Canvas, x0: number, y0: number, secondary: Tileset): { entry: number; second: boolean } {
+  const px = new Uint8Array(64);
+  let bank = -1;
+  for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) {
+    const v = c.get(x0 + i, y0 + j);
+    if (v === 0) continue;
+    if (bank < 0) bank = v >> 4;
+    if (bank !== v >> 4) throw new Error(`dois bancos no mesmo tile em ${x0 >> 4},${y0 >> 4}: ${bank} e ${v >> 4}`);
+    px[j * 8 + i] = v & 15;
+  }
+  if (bank < 0) return { entry: 0, second: false };
+  const set = bank >= NUM_PRIMARY_PALS ? secondary : primary;
+  const { tile, flip } = set.add(px);
+  return { entry: tile | (flip << 10) | (bank << 12), second: set === secondary };
+}
+
+/** Corta um mapa em metatiles e devolve a grelha: id | colisão << 10 | elevação << 12. */
+function slice(map: MapDef, secondary: Tileset): number[] {
+  const known = new Map<string, number>();
+  for (const [set, base] of [[primary, 0], [secondary, PRIMARY]] as const) set.metatiles.forEach((m, i) => known.set(`${m.join()}/${set.attributes[i]}`, base + i));
+  return map.cells.map((cell, n) => {
+    const x = (n % map.w) * 16;
+    const y = Math.floor(n / map.w) * 16;
+    const parts = [map.ground, map.objects].flatMap((c) => [[0, 0], [8, 0], [0, 8], [8, 8]].map(([dx, dy]) => entryOf(c, x + dx!, y + dy!, secondary)));
+    const entries = parts.map((p) => p.entry);
+    const hasTop = entries.slice(4).some((e) => e !== 0);
+    // 0: por cima das personagens; 1: tudo por baixo delas
+    const layer = hasTop && cell.over && !cell.solid ? 0 : 1;
+    const attribute = VARIANT === 'F' ? (cell.behavior | (layer << 29)) >>> 0 : cell.behavior | (layer << 12);
+    const key = `${entries.join()}/${attribute}`;
+    let id = known.get(key);
+    if (id === undefined) {
+      const second = parts.some((p) => p.second);
+      const set = second ? secondary : primary;
+      id = set.metatiles.length + (second ? PRIMARY : 0);
+      set.metatiles.push(entries);
+      set.attributes.push(attribute);
+      known.set(key, id);
+    }
+    return id | (cell.solid ? 1 << 10 : 0) | (cell.elevation << 12);
+  });
+}
+
+const gridTown = slice(town, secondaryTown);
+const gridRoute = slice(route, secondaryRoute);
+const gridRoom = slice(room, secondaryRoom);
+// moldura do mapa: um bloco de 2x2 com a árvore do interior da floresta
+const borderTown = [gridTown[2 * W + 0]!, gridTown[2 * W + 1]!, gridTown[3 * W + 0]!, gridTown[3 * W + 1]!];
+const borderRoute = [gridRoute[2 * W + 0]!, gridRoute[2 * W + 1]!, gridRoute[3 * W + 0]!, gridRoute[3 * W + 1]!];
+
+// -------------------------------------------------------------- personagens
+
+const FRONT = [
+  '......oooo......', '....oohhhhoo....', '...ohhhhhhhho...', '..ohhhhhhhhhho..', '..ohhhhhhhhhho..', '..ohhsssssshho..', '..ohsossssosho..', '..ohsossssosho..',
+  '...osssssssso...', '....osssssso....', '...oorrrrrroo...', '..osrrrrrrrrso..', '..osrrrrrrrrso..', '..osrrrrrrrrso..', '...oorrrrrroo...', '....obbbbbbo....', '....obbbbbbo....', '....obboobbo....', '....owwoowwo....', '.....oo..oo.....',
+];
+const BACK = FRONT.map((r, i) => (i >= 5 && i <= 7 ? '..ohhhhhhhhhho..' : i === 8 ? '...ohhhhhhho....' : i === 9 ? '....ohhhhhho....' : r));
+const SIDE = [
+  '......oooo......', '....oohhhhoo....', '...ohhhhhhhho...', '...ohhhhhhhhho..', '...osshhhhhhho..', '...ossshhhhhho..', '...osossshhhho..', '...ososssshhho..',
+  '...ossssssshoo..', '....ossssssoo...', '....orrrrrro....', '...orrrssrro....', '...orrrssrro....', '...orrrssrro....', '....orrrrro.....', '....obbbbbo.....', '....obbbbbo.....', '....obbbbbo.....', '...owwwwwwo.....', '....oooooo......',
+];
+const step = (rows: string[], legs: string[]) => [...rows.slice(0, 16), ...legs];
+const FRAMES = [
+  FRONT, step(FRONT, ['....obbbbbbo....', '....obbo.obo....', '....owwo.oo.....', '.....oo.........']), step(FRONT, ['....obbbbbbo....', '....obo.obbo....', '.....oo.owwo....', '.........oo.....']),
+  BACK, step(BACK, ['....obbbbbbo....', '....obbo.obo....', '....owwo.oo.....', '.....oo.........']), step(BACK, ['....obbbbbbo....', '....obo.obbo....', '.....oo.owwo....', '.........oo.....']),
+  SIDE, step(SIDE, ['....obbbbbo.....', '...obbbobbbo....', '..owwoo.owwo....', '...oo....oo.....']), step(SIDE, ['....obbbbbo.....', '....obbbbo......', '....owwwwo......', '.....oooo.......']),
+];
+const PERSON: Record<string, number> = { '.': 0, o: 1, h: 2, s: 3, r: 4, b: 5, w: 6 };
+const objTiles: Uint8Array[] = [];
+function cut(w: number, h: number, get: (x: number, y: number) => number): number {
+  const first = objTiles.length;
+  for (let ty = 0; ty < h; ty += 8) for (let tx = 0; tx < w; tx += 8) objTiles.push(new Uint8Array(64).map((_, i) => get(tx + (i & 7), ty + (i >> 3))));
+  return first;
+}
+for (const rows of FRAMES) cut(16, 32, (x, y) => PERSON[rows[y - 11]?.[x] ?? '.'] ?? 0);
+const OBJ_CHEST = cut(16, 16, (x, y) => {
+  if (x < 2 || x > 13 || y < 4 || y > 14) return 0;
+  return x === 2 || x === 13 || y === 4 || y === 14 || y === 9 ? 1 : (x === 7 || x === 8) && y > 7 && y < 12 ? 3 : y < 9 ? 4 : 2;
+});
+const OBJ_PALS = [
+  ['#000000', '#241c22', '#d94b3e', '#f3c7a0', '#3f6fc0', '#3a4258', '#f2ebda'],
+  ['#000000', '#241c22', '#7a4a9c', '#f3c7a0', '#e8e2f1', '#6a8a4a', '#8b5b35'],
+  ['#000000', '#241c22', '#a9a9b5', '#e9b890', '#5a8f5f', '#6a4b38', '#2b2633'],
+  ['#000000', '#3a2412', '#a8763e', '#f8d34c', '#c98f4e'],
+];
+
+// ------------------------------------------------------------------- letras
+
+const FONT: Uint8Array[] = [new Uint8Array(64)];
+const GLYPH = new Map<string, number>();
+for (const [ch, rows] of [...Object.entries(G), ...Object.entries(ACCENTED)]) {
+  const top = rows.length === 8 ? 0 : 1;
+  GLYPH.set(ch, FONT.length);
+  FONT.push(new Uint8Array(64).map((_, i) => (rows[(i >> 3) - top]?.[(i & 7) - 1] === '#' ? 1 : 2)));
+}
+const FRAME_TILE = FONT.push(new Uint8Array(64).map((_, i) => ((i >> 3) < 6 && (i >> 3) > 3 ? 3 : 2))) - 1;
+const text = (s: string) => [...s].map((ch) => GLYPH.get(ch) ?? (() => { throw new Error(`sem glifo: ${ch}`); })());
+
+// -------------------------------------------------------------------- saída
+
+const pack = (t: Uint8Array): number[] => Array.from({ length: 32 }, (_, i) => t[i * 2]! | (t[i * 2 + 1]! << 4));
+
+/** Compressão LZ77 no formato que a BIOS deste sistema descomprime. */
+function lz77(data: number[]): number[] {
+  const res = [0x10, data.length & 255, (data.length >> 8) & 255, data.length >> 16];
+  let at = 0;
+  while (at < data.length) {
+    let flags = 0;
+    const chunk: number[] = [];
+    for (let bit = 0; bit < 8 && at < data.length; bit++) {
+      let best = 0, from = 0;
+      for (let back = 2; back <= Math.min(at, 4096); back++) {
+        let n = 0;
+        while (n < 18 && at + n < data.length && data[at + n - back] === data[at + n]) n++;
+        if (n > best) { best = n; from = back; }
+      }
+      if (best >= 3) {
+        flags |= 0x80 >> bit;
+        chunk.push(((best - 3) << 4) | ((from - 1) >> 8), (from - 1) & 255);
+        at += best;
+      } else chunk.push(data[at++]!);
+    }
+    res.push(flags, ...chunk);
+  }
+  while (res.length % 4) res.push(0);
+  return res;
+}
+
+let c = '/* Gerado por homebrew/vila/gen.ts. Gráficos originais, licença MIT. */\n#include "vila.h"\n';
+const arr = (type: string, name: string, values: number[], align = 4) =>
+  (c += `const ${type} ${name}[] __attribute__((aligned(${align}))) = {${values.map((v, i) => (i % 24 ? '' : '\n') + v).join(',')}\n};\n`);
+const words = (b: number[]) => Array.from({ length: b.length / 4 }, (_, i) => (b[i * 4]! | (b[i * 4 + 1]! << 8) | (b[i * 4 + 2]! << 16) | (b[i * 4 + 3]! << 24)) >>> 0);
+const pal16 = (p: string[] | undefined) => Array.from({ length: 16 }, (_, i) => (p?.[i] ? rgb15(p[i]!) : 0));
+const pals = Array.from({ length: 16 }, (_, i) => pal16(PALS[i])).flat();
+
+const sets: [string, Tileset, boolean][] = [['Primary', primary, true], ['Town', secondaryTown, false], ['Route', secondaryRoute, true], ['Room', secondaryRoom, false]];
+for (const [name, set, compressed] of sets) {
+  if (set.metatiles.length === 0) { set.metatiles.push(new Array(8).fill(0)); set.attributes.push(0); }
+  if (set.tiles.length === 0) set.tiles.push(new Uint8Array(64));
+  const limit = set === primary ? PRIMARY : 1024 - PRIMARY;
+  if (set.tiles.length > limit || set.metatiles.length > limit) throw new Error(`${name}: demasiados tiles (${set.tiles.length}) ou metatiles (${set.metatiles.length})`);
+  const raw = set.tiles.flatMap(pack);
+  arr('u32', `Tiles${name}`, words(compressed ? lz77(raw) : raw));
+  arr('u16', `Metatiles${name}`, set.metatiles.flat());
+  arr(VARIANT === 'F' ? 'u32' : 'u16', `Attributes${name}`, set.attributes);
+  c += `const struct Tileset Tileset${name} = {${compressed ? 1 : 0}, ${set === primary ? 0 : 1}, Tiles${name}, (const u16 (*)[16]) Palettes, Metatiles${name}, ${VARIANT === 'F' ? `0, Attributes${name}` : `Attributes${name}, 0`}};\n`;
+  c += `const u32 TileBytes${name} = ${raw.length};\n`;
+}
+c = c.replace('#include "vila.h"\n', `#include "vila.h"\nconst u16 Palettes[] = {${pals.join(',')}};\n`);
+for (const [name, grid, map, border, set] of [['Town', gridTown, town, borderTown, 'Town'], ['Route', gridRoute, route, borderRoute, 'Route'], ['Room', gridRoom, room, [0, 0, 0, 0], 'Room']] as const) {
+  arr('u16', `Grid${name}`, grid);
+  arr('u16', `Border${name}`, [...border]);
+  c += `const struct MapLayout Layout${name} = {${map.w}, ${map.h}, Border${name}, Grid${name}, &TilesetPrimary, &Tileset${set}, 2, 2};\n`;
+}
+arr('u32', 'ObjTiles', words(objTiles.flatMap(pack)));
+c += `const u32 ObjTileBytes = ${objTiles.length * 32};\n`;
+arr('u16', 'ObjPalettes', OBJ_PALS.flatMap(pal16));
+arr('u32', 'FontTiles', words(FONT.flatMap(pack)));
+c += `const u32 FontTileBytes = ${FONT.length * 32};\n`;
+arr('u16', 'FontPalette', pal16(['#000000', '#f2ebda', '#1b2b33', '#f4c84a']));
+const LINES: Record<string, string[]> = {
+  Sign: ['VILA DO RELEVO', 'A ESTRADA FICA A NORTE.'],
+  Friend: ['OLÁ! ISTO TUDO É FEITO', 'DE MAPAS, NÃO DE IMAGENS.'],
+  Elder: ['AS ÁRVORES DAQUI SÃO', 'CUBOS. REPARA BEM.'],
+  Chest: ['ESTÁ FECHADA.', ''],
+  Room: ['TANTOS LIVROS!', ''],
+  Help: ['RELEVO VILA', '', 'SETAS: ANDAR', 'B: CORRER', 'A: FALAR E LER', 'SELECT: ESTA AJUDA', '', 'A ESTRADA FICA A NORTE.', 'NAS CASAS ENTRA-SE', 'PELA PORTA.', '', ''],
+};
+for (const [name, lines] of Object.entries(LINES)) arr('u8', `Text${name}`, lines.flatMap((l) => [...text(l.padEnd(26, ' ').slice(0, 26))]));
+writeFileSync(join(out, 'assets.c'), c);
+writeFileSync(join(out, 'assets.h'), `/* Gerado por homebrew/vila/gen.ts */\n#define NUM_PRIMARY ${PRIMARY}\n#define NUM_PRIMARY_PALS ${NUM_PRIMARY_PALS}\n#define MB_WATER ${MB.WATER}\n#define GLYPH_SPACE ${GLYPH.get(' ')}\n#define TILE_FRAME ${FRAME_TILE}\n#define OBJ_CHEST ${OBJ_CHEST}\n`);
+
+// imagem de conferência (não vai para o repositório)
+function png(path: string, map: MapDef): void {
+  const w = map.w * 16, h = map.h * 16;
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const v = map.objects.get(x, y) || map.ground.get(x, y);
+    const n = parseInt((PALS[v >> 4]![v & 15] ?? '#ff00ff').slice(1), 16);
+    raw.writeUIntBE(n, y * (w * 3 + 1) + 1 + x * 3, 3);
+  }
+  const crc = (b: Buffer) => { let k = 0xffffffff; for (const v of b) { k ^= v; for (let i = 0; i < 8; i++) k = k & 1 ? (k >>> 1) ^ 0xedb88320 : k >>> 1; } return (k ^ 0xffffffff) >>> 0; };
+  const chunk = (type: string, data: Buffer) => { const b = Buffer.concat([Buffer.from(type), data]); const l = Buffer.alloc(4); l.writeUInt32BE(data.length); const k = Buffer.alloc(4); k.writeUInt32BE(crc(b)); return Buffer.concat([l, b, k]); };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2;
+  writeFileSync(path, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+}
+for (const m of [town, route, room]) png(join(out, `preview-${m.name}.png`), m);
+console.log(sets.map(([n, s]) => `${n}: ${s.tiles.length} tiles, ${s.metatiles.length} metatiles`).join('; '));

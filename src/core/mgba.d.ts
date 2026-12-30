@@ -30,6 +30,8 @@ export interface MgbaCoreCallbacks {
 export interface MgbaCoreSettings {
   frameSkip?: number;
   rewindEnable?: boolean;
+  rewindBufferCapacity?: number;
+  rewindBufferInterval?: number;
   autoSaveStateEnable?: boolean;
   restoreAutoSaveStateOnLoad?: boolean;
   videoSync?: boolean;
@@ -57,6 +59,7 @@ export interface MgbaModule {
   toggleInput(enabled: boolean): void;
   setVolume(percent: number): void;
   setFastForwardMultiplier(multiplier: number): void;
+  toggleRewind(enabled: boolean): void;
   setCoreSettings(settings: MgbaCoreSettings): void;
   addCoreCallbacks(callbacks: MgbaCoreCallbacks): void;
 
@@ -66,6 +69,8 @@ export interface MgbaModule {
   _relevoSnapshot(): number;
   _relevoSnapshotNow(): number;
   _relevoSetCapturePixels(enabled: number): void;
+  _relevoSetCaptureRam(enabled: number): void;
+  _relevoSetCheats(ptr: number, size: number): number;
   _relevoPointer(what: number): number;
   _relevoSize(what: number): number;
   _relevoIsGBA(): number;

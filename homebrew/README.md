@@ -43,3 +43,12 @@ não foi testado.
   em emuladores com BIOS de substituição (como o core do Relevo) mas não numa
   consola real. `finalize.ts` e `scripts/check-no-third-party.ts` falham se a
   zona não estiver vazia.
+
+## Relevo Vila (`vila/`)
+
+Uma vila, uma estrada e uma sala, para testar a vista em voxels sem nenhum
+jogo comercial. Guarda os mapas, os tilesets e as personagens em memória com
+a mesma disposição que os jogos de aventura que o leitor reconhece. O mesmo
+código compila em três variantes (`F`, `E` e `S`), uma por disposição: a `F`
+vai para `public/demo/`, as outras duas para `tests/roms/`. Gráficos, mapas e
+código são originais (MIT).

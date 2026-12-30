@@ -13,7 +13,7 @@ test('sem WebGL 2 o Relevo explica o que falta em vez de culpar a ROM', async ({
   expect(await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2')), 'este teste precisa de um browser sem WebGL').toBe(false);
   expect(await page.evaluate(() => window.__relevo.webgl2())).toBe(false);
   await expect(page.locator('#empty-body')).toContainText('WebGL 2');
-  await expect(page.locator('#status')).toContainText('Sem WebGL 2');
+  await expect(page.locator('#lib-status')).toContainText('Sem WebGL 2');
   await expect(page.locator('#btn-open')).toBeDisabled();
   await expect(page.locator('#btn-demo')).toBeDisabled();
   await expect(page.locator('#btn-3d')).toBeDisabled();

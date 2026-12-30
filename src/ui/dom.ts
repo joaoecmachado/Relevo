@@ -46,3 +46,38 @@ export function pickFile(input: HTMLInputElement): Promise<File | null> {
     input.click();
   });
 }
+
+/** O mesmo que `pickFile`, para vários ficheiros. */
+export function pickFiles(input: HTMLInputElement): Promise<File[]> {
+  return pickFile(input).then((first) => (first ? [...(input.files ?? [])] : []));
+}
+
+/**
+ * Entrega um ficheiro ao utilizador. No iPhone, uma app do ecrã principal não
+ * tem descargas: usa-se a folha de partilha, que deixa guardar em Ficheiros.
+ */
+export async function saveFile(bytes: Uint8Array | string | Blob, name: string, type: string): Promise<void> {
+  const file = new File([bytes as BlobPart], name, { type });
+  const touch = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (touch && navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      return;
+    } catch (error) {
+      if ((error as DOMException).name === 'AbortError') return; // fechou a folha
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** Nome de ficheiro seguro a partir de um título. */
+export function fileStem(title: string): string {
+  return title.replace(/[^\p{L}\p{N}._ -]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'jogo';
+}

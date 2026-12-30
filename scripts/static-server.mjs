@@ -1,7 +1,7 @@
 // Servidor estático mínimo, sem cabeçalhos especiais e num subcaminho, como o
 // GitHub Pages: serve `dist/` em http://127.0.0.1:<porta>/Relevo/. Usado pelos
 // testes para confirmar que o site funciona só com ficheiros estáticos (o
-// isolamento entre origens tem de vir do coi-serviceworker).
+// isolamento entre origens tem de vir do service worker da app).
 // Uso: node scripts/static-server.mjs [porta] [subcaminho]
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -23,6 +23,8 @@ const TYPES = {
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
   '.gba': 'application/octet-stream',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
 };
 
 createServer((req, res) => {
