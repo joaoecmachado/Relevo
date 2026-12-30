@@ -8,6 +8,8 @@
  */
 import { CELL } from './art';
 import type { MetatileArt } from './art';
+import { furnitureModel, splitOf } from './furniture';
+import type { FurnitureModel, Run } from './furniture';
 import { FLAT, GRASS, LEDGE, MASS, OBJECT, StampImage, SUB, WATER } from './shapes';
 import type { Shapes, Stamp } from './shapes';
 import type { PaddedRegion } from './region';
@@ -131,9 +133,12 @@ export function buildStamp(stamp: Stamp, art: MetatileArt, palette: Uint16Array)
   const mesh = new MeshBuilder();
   const image = new StampImage(stamp, art);
   if (image.right > image.left) {
-    if (stamp.kind === 'round') buildRound(mesh, image);
+    if (stamp.kind === 'round') buildRound(mesh, image, ROUNDNESS, MAX_HALF_DEPTH);
+    // folhas e braços de estátua não são discos: o desenho, só com algum volume
+    else if (stamp.kind === 'plant') buildRound(mesh, image, 0.5, 3);
     else if (stamp.kind === 'thin') buildThin(mesh, image);
-    else buildBox(mesh, image, art, palette);
+    else if (stamp.kind === 'furniture') buildFurniture(mesh, image, art, palette);
+    else buildHouse(mesh, image, art, palette);
   }
   return mesh.build();
 }
@@ -169,7 +174,7 @@ const MAX_HALF_DEPTH = 9; // em cubos
  * Sólido de revolução feito de cubos: cada linha da imagem é um disco com a
  * largura que tem no desenho. De frente vê-se exatamente a imagem do jogo.
  */
-function buildRound(mesh: MeshBuilder, image: StampImage): void {
+function buildRound(mesh: MeshBuilder, image: StampImage, roundness: number, most: number): void {
   const cols = Math.ceil(image.w / VOXEL);
   const rows = Math.ceil((image.bottom - image.top) / VOXEL);
   const top = image.bottom - rows * VOXEL;
@@ -189,8 +194,8 @@ function buildRound(mesh: MeshBuilder, image: StampImage): void {
       const r = (end - i) / 2;
       const middle = (i + end) / 2;
       for (let k = i; k < end; k++) {
-        const d = Math.sqrt(Math.max(0, r * r - (k + 0.5 - middle) ** 2)) * ROUNDNESS;
-        row[k] = Math.max(1, Math.min(MAX_HALF_DEPTH, Math.round(d)));
+        const d = Math.sqrt(Math.max(0, r * r - (k + 0.5 - middle) ** 2)) * roundness;
+        row[k] = Math.max(1, Math.min(most, Math.round(d)));
         deepest = Math.max(deepest, row[k]!);
       }
       i = end;
@@ -324,7 +329,11 @@ function buildThin(mesh: MeshBuilder, image: StampImage): void {
  * fração horizontal s e vertical t. Corta-se nos limites das células, que no
  * atlas não estão juntas.
  */
+/** O que está desenhado na parede partilha tiles com ela: recorta-se pela geometria, não pela cor. */
+const partOf = (image: StampImage) => (image.stamp.inset ? PART_ALL : PART_OBJECT);
+
 function panel(mesh: MeshBuilder, image: StampImage, x0: number, y0: number, x1: number, y1: number, at: (s: number, t: number) => V3, n: V3, shade = 1): void {
+  const part = partOf(image);
   for (let y = y0; y < y1; ) {
     const ye = Math.min(y1, (Math.floor(y / CELL) + 1) * CELL);
     for (let x = x0; x < x1; ) {
@@ -337,7 +346,7 @@ function panel(mesh: MeshBuilder, image: StampImage, x0: number, y0: number, x1:
         const t1 = (ye - y0) / (y1 - y0);
         const u = x % CELL;
         const v = y % CELL;
-        mesh.quad(at(s0, t0), at(s0, t1), at(s1, t1), at(s1, t0), id, PART_OBJECT, u, v, u + (xe - x), v + (ye - y), n, shade);
+        mesh.quad(at(s0, t0), at(s0, t1), at(s1, t1), at(s1, t0), id, part, u, v, u + (xe - x), v + (ye - y), n, shade);
       }
       x = xe;
     }
@@ -345,19 +354,161 @@ function panel(mesh: MeshBuilder, image: StampImage, x0: number, y0: number, x1:
   }
 }
 
-/** Casas e móveis: frente a direito, telhado inclinado ou tampo, e lados. */
-function buildBox(mesh: MeshBuilder, image: StampImage, art: MetatileArt, palette: Uint16Array): void {
-  const house = image.stamp.kind === 'box';
-  const split = splitRow(image, art, palette, house);
+/**
+ * Um móvel lido coluna a coluna (ver furniture.ts). O tampo é o próprio
+ * desenho, deitado; a frente, o próprio desenho, de pé: visto a 45 graus é a
+ * imagem do jogo. Os lados não estão desenhados: levam a cor da ponta da frente.
+ */
+function buildFurniture(mesh: MeshBuilder, image: StampImage, art: MetatileArt, palette: Uint16Array): void {
+  const model = furnitureModel(image, art, palette);
+  const { columns, left, h } = model;
+  const same = (a: Run[], b: Run[] | undefined) => b !== undefined && a.length === b.length && a.every((r, i) => r.top === b[i]!.top && r.foot === b[i]!.foot && r.height === b[i]!.height && r.back === b[i]!.back);
+  /** Para onde está virada a frente: numa peça redonda, a base vai recuando para os lados. */
+  const facing = (i: number, run: Run): V3 => {
+    const reach = (dir: -1 | 1) => {
+      let foot = run.foot;
+      let k = 0;
+      while (k < 4) {
+        const next = columns[i + dir * (k + 1)]?.find((r) => Math.abs(r.foot - foot) <= 5);
+        if (!next) break;
+        foot = next.foot;
+        k++;
+      }
+      return [foot, k] as const;
+    };
+    const [west, a] = reach(-1);
+    const [east, b] = reach(1);
+    return a + b ? unit((west - east) / (a + b), 0, 1) : FRONT;
+  };
+  for (let i = 0; i < columns.length; ) {
+    let end = i + 1;
+    while (end < columns.length && same(columns[i]!, columns[end])) end++;
+    const x0 = left + i;
+    const x1 = left + end;
+    for (const run of columns[i]!) {
+      const split = splitOf(run);
+      panel(mesh, image, x0, split, x1, run.foot, (s, t) => [x0 + (x1 - x0) * s, run.height * (1 - t), run.foot - h], facing((i + end - 1) >> 1, run));
+      if (split <= run.top) {
+        // só frente: a primeira linha por dentro do contorno, esticada para trás
+        const line = Math.min(run.top + 1, run.foot - 1);
+        panel(mesh, image, x0, line, x1, line + 1, (s, t) => [x0 + (x1 - x0) * s, run.height, run.back - h + (run.foot - run.back) * t], UP);
+        continue;
+      }
+      const drawn = run.top + run.height;
+      const flat = (y0: number, y1: number, z: number) => panel(mesh, image, x0, y0, x1, y1, (s, t) => [x0 + (x1 - x0) * s, run.height, z - h + (y1 - y0) * t], UP);
+      const missing = drawn - run.back;
+      if (missing <= 0 || split - run.top < 3) {
+        flat(run.top, split, drawn);
+        for (let z = drawn; z > run.back; z--) flat(split - 1, split, z - 1);
+        continue;
+      }
+      // o que falta para trás: o contorno recua e as linhas a seguir repetem-se
+      const inner = run.top + 1;
+      flat(inner, split, drawn + 1);
+      flat(run.top, inner, run.back);
+      const rows = Math.min(6, split - inner - 1);
+      for (let z = drawn + 1; z > run.back + 1; z -= rows) {
+        const n = Math.min(rows, z - run.back - 1);
+        flat(inner, inner + n, z - n);
+      }
+    }
+    i = end;
+  }
+  const seen = new Map<number, number>();
+  const brightness = (x: number, run: Run) => {
+    const key = x * 4096 + run.foot;
+    let sum = seen.get(key);
+    if (sum === undefined) {
+      sum = 0;
+      for (let y = splitOf(run); y < run.foot; y++) {
+        if (!image.at(x, y)) continue;
+        const c = palette[art.color(idAt(image, x, y), (y % CELL) * CELL + (x % CELL))]!;
+        sum += (c & 31) + ((c >> 5) & 31) + ((c >> 10) & 31);
+      }
+      seen.set(key, (sum /= Math.max(1, run.height)));
+    }
+    return sum;
+  };
+  for (let i = 0; i < columns.length; i++) {
+    for (const run of columns[i]!) for (const dir of [-1, 1] as const) sideWalls(mesh, image, model, brightness, facing(i, run), i, run, dir);
+  }
+}
+
+/** Paredes viradas a oeste ou a leste, onde a coluna do lado é mais baixa ou não há. */
+function sideWalls(mesh: MeshBuilder, image: StampImage, model: FurnitureModel, brightness: (x: number, run: Run) => number, facing: V3, i: number, run: Run, dir: -1 | 1): void {
+  const { columns, left, h } = model;
+  const beside = columns[i + dir] ?? [];
+  const low = (z: number) => {
+    let most = 0;
+    for (const r of beside) if (z >= r.back && z < r.foot) most = Math.max(most, r.height);
+    return most;
+  };
+  // a cor vem de uma só coluna da frente, junto à aresta e sem a do contorno
+  let cloth = i;
+  let light = -1;
+  // o vão por baixo do tampo vê-se também de lado
+  let gap = 0;
+  let leg = 0;
+  for (let k = 0; k < 14; k++) {
+    const next = columns[i - dir * k]?.find((r) => r.foot === run.foot && r.height === run.height);
+    if (!next) break;
+    if (k >= 1 && k <= 4) {
+      const l = brightness(i - dir * k + left, run);
+      if (l > light + 1) [light, cloth] = [l, i - dir * k];
+    }
+    if (next.gap > 1 && !gap) [gap, leg] = [next.gap, Math.max(2, k)];
+  }
+  const x = left + i + (dir > 0 ? 1 : 0);
+  let n = dir < 0 ? LEFT : RIGHT;
+  /** Tira da parede entre z0 e z1, linhas y0 a y1 do desenho, com a cor da coluna `column`. */
+  const strip = (column: number, z0: number, z1: number, y0: number, y1: number) => {
+    if (z1 <= z0 || y1 <= y0) return;
+    const u = column + left;
+    const y = (t: number) => run.foot - y0 - (y1 - y0) * t;
+    const [a, b] = dir < 0 ? [z0 - h, z1 - h] : [z1 - h, z0 - h];
+    for (let from = y0; from < y1; ) {
+      const to = Math.min(y1, (Math.floor(from / CELL) + 1) * CELL);
+      const id = idAt(image, u, from);
+      const [t0, t1] = [(from - y0) / (y1 - y0), (to - y0) / (y1 - y0)];
+      const v = from % CELL;
+      if (id >= 0) mesh.quad([x, y(t0), a], [x, y(t1), a], [x, y(t1), b], [x, y(t0), b], id, partOf(image), (u % CELL) + 0.5, v, (u % CELL) + 0.5, v + (to - from), n, 0.9);
+      from = to;
+    }
+  };
+  for (let z = run.foot; z > run.back; ) {
+    const base = low(z - 1);
+    let end = z - 1;
+    while (end > run.back && low(end - 1) === base) end--;
+    if (base < run.height) {
+      // os degraus de uma curva são a própria curva
+      n = z === run.foot && z - end <= 5 && facing[0] * dir > 0 ? facing : dir < 0 ? LEFT : RIGHT;
+      const top = splitOf(run);
+      const bottom = run.foot - Math.max(base, gap);
+      // a aresta de trás leva o contorno, como a da frente já tem
+      const outline = end === run.back && z - end >= 6 ? 1 : 0;
+      strip(cloth, end + outline, z, top, bottom);
+      if (outline) strip(i, end, end + 1, top, bottom);
+      if (gap && base < gap) {
+        strip(cloth, z - leg, z, bottom, run.foot - base);
+        if (z - end > leg * 3) strip(cloth, end, end + leg, bottom, run.foot - base);
+      }
+    }
+    z = end;
+  }
+}
+
+/** Casas: frente a direito, telhado inclinado, e lados. */
+function buildHouse(mesh: MeshBuilder, image: StampImage, art: MetatileArt, palette: Uint16Array): void {
+  const split = splitRow(image, art, palette);
   const wall = extent(image, split, image.bottom);
   const upper = split > image.top ? extent(image, image.top, split) : wall;
   const z1 = -(image.h - image.bottom);
   const wallH = image.bottom - split;
   const upperH = split - image.top;
-  const pitched = house && upperH >= 20 && upper[1] - upper[0] >= 40;
+  const pitched = upperH >= 20 && upper[1] - upper[0] >= 40;
   const rise = pitched ? upperH * 0.6 : 0;
   const run = pitched ? upperH * 0.8 : upperH;
-  const depth = house ? Math.max(image.stamp.solidRows * CELL - 4, run + (pitched ? 10 : 0)) : Math.max(upperH, 6);
+  const depth = Math.max(image.stamp.solidRows * CELL - 4, run + (pitched ? 10 : 0));
 
   panel(mesh, image, wall[0], split, wall[1], image.bottom, (s, t) => [wall[0] + (wall[1] - wall[0]) * s, wallH * (1 - t), z1], FRONT);
 
@@ -432,8 +583,8 @@ function extent(image: StampImage, y0: number, y1: number): [number, number] {
   return l < 0 ? [image.left, image.right] : [l, r];
 }
 
-/** Linha onde acaba o telhado (ou o tampo) e começa a frente: onde a cor mais muda. */
-function splitRow(image: StampImage, art: MetatileArt, palette: Uint16Array, house: boolean): number {
+/** Linha onde acaba o telhado e começa a frente: onde a cor mais muda. */
+function splitRow(image: StampImage, art: MetatileArt, palette: Uint16Array): number {
   const h = image.bottom - image.top;
   const rows: V3[] = [];
   for (let y = image.top; y < image.bottom; y++) {
@@ -457,10 +608,9 @@ function splitRow(image: StampImage, art: MetatileArt, palette: Uint16Array, hou
     for (let i = from; i < to; i++) for (let k = 0; k < 3; k++) m[k]! += rows[i]![k]! / Math.max(1, to - from);
     return m;
   };
-  const against = image.stamp.wallRows * CELL - image.top;
-  const least = against > 0 ? against : house ? Math.min(h * 0.3, image.stamp.door ? 21 : 14) : Math.min(5, h * 0.4);
-  const most = house ? h * 0.72 : h - 3;
-  const fallback = house ? h * 0.45 : against > 0 ? Math.max(against + 3, h * 0.75) : Math.min(14, h * 0.5);
+  const least = Math.min(h * 0.3, image.stamp.door ? 21 : 14);
+  const most = h * 0.72;
+  const fallback = h * 0.45;
   let best = -1;
   let bestScore = 0;
   for (let wall = Math.ceil(least); wall <= most; wall++) {
@@ -469,7 +619,7 @@ function splitRow(image: StampImage, art: MetatileArt, palette: Uint16Array, hou
     const b = mean(y + 1, y + 6);
     const change = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
     // entre empates, fica mais perto do que é costume
-    const score = change - Math.abs(wall - fallback) * (house ? 0.06 : 0.03);
+    const score = change - Math.abs(wall - fallback) * 0.06;
     if (score > bestScore) {
       bestScore = score;
       best = wall;
@@ -600,14 +750,22 @@ export function buildTerrain(region: PaddedRegion, shapes: Shapes, only?: (x: nu
   }
 
   // parede do fundo das salas
+  const { inset } = shapes;
   for (const c of shapes.walls) {
     const wx = (c.x + x0) * CELL;
     const z = (c.to + y0) * CELL;
     for (let y = c.from; y < c.to; y++) {
       const i = y * w + c.x;
       const top = (c.to - y) * CELL;
-      ground.quad([wx, top, z], [wx, top - CELL, z], [wx + CELL, top - CELL, z], [wx + CELL, top, z], cells[i]! & 0x3ff, kind[i] === OBJECT ? PART_BOTTOM : PART_ALL, 0, 0, CELL, CELL, FRONT);
+      const paper = shapes.paper.get(i);
+      const back = z - inset;
+      ground.quad([wx, top, back], [wx, top - CELL, back], [wx + CELL, top - CELL, back], [wx + CELL, top, back], paper ?? cells[i]! & 0x3ff, paper === undefined && kind[i] === OBJECT ? PART_BOTTOM : PART_ALL, 0, 0, CELL, CELL, FRONT);
     }
+    if (!inset || c.to >= region.h) continue;
+    // o chão que aparece entre a parede recuada e a primeira fila da sala
+    const i = c.to * w + c.x;
+    const m = shapes.floor[i]! >= 0 ? shapes.floor[i]! : cells[i]! & 0x3ff;
+    ground.quad([wx, 0, z - inset], [wx, 0, z], [wx + CELL, 0, z], [wx + CELL, 0, z - inset], m, PART_BOTTOM, 0, CELL - inset, CELL, CELL, UP, [0.72, 0.94, 0.94, 0.72]);
   }
   return { ground: ground.empty ? null : ground.build(), water: water.empty ? null : water.build(), grass: grass.empty ? null : grass.build() };
 }

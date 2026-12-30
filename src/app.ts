@@ -37,7 +37,7 @@ import { detectGame } from './voxel/games';
 import type { FieldState } from './voxel/field';
 import { VoxelView } from './voxel/view';
 
-export const APP_VERSION = '0.3.1';
+export const APP_VERSION = '0.4.0';
 const AUTOSAVE_MS = 15_000;
 const DEMO_URL = './demo/relevo-vila.gba';
 

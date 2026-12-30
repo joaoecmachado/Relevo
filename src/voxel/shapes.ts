@@ -10,15 +10,17 @@
  */
 import { CELL } from './art';
 import type { MetatileArt } from './art';
-import { surfaceOf } from './games';
-import type { Surface } from './games';
+import { formOf, surfaceOf } from './games';
+import type { Form, Surface } from './games';
 import { LAYER_NORMAL } from './tileset';
+import { readWalls } from './walls';
+import type { Walls } from './walls';
 
 /** Resolução do relevo: colunas por lado de célula. */
 export const SUB = 4;
 const STEP = CELL / SUB;
 
-export type Kind = 'round' | 'thin' | 'box' | 'furniture';
+export type Kind = 'round' | 'plant' | 'thin' | 'box' | 'furniture';
 
 /** Um objeto: uma imagem de w x h células que se põe de pé. */
 export interface Stamp {
@@ -33,6 +35,10 @@ export interface Stamp {
   /** Linhas de células desenhadas por cima da parede do fundo: o objeto é pelo menos dessa altura. */
   wallRows: number;
   door: boolean;
+  /** O que o jogo diz que isto é, se o disser. */
+  form?: Form | undefined;
+  /** Desenhado dentro da parede, que recua isto para lhe dar fundo. */
+  inset?: number | undefined;
 }
 export interface Placement {
   stamp: Stamp;
@@ -81,6 +87,10 @@ export interface Shapes {
   walls: WallColumn[];
   /** 1 nas células que são parede: não têm chão. */
   wall: Uint8Array;
+  /** Metatile da parede lisa, atrás dos móveis que o jogo desenhou nela. */
+  paper: Map<number, number>;
+  /** Quanto a parede recua, em píxeis, para esses móveis terem fundo. */
+  inset: number;
   /** Células com alguma coisa alta em cima (para o escurecido junto à base). */
   tall: Uint8Array;
   levelHeight: number;
@@ -107,7 +117,8 @@ export function analyze(region: Region, art: MetatileArt): Shapes {
   const waterTiles = new Set<number>();
   for (let i = 0; i < n; i++) if (surface[i] === 'water' && id[i]! >= 0) for (const t of art.tilesOf(id[i]!)) if (!art.groundTiles.has(t)) waterTiles.add(t);
 
-  const walls = indoor ? findWalls(region, id, solid, art) : [];
+  const read = indoor ? readWalls(region, id, solid, art) : null;
+  const walls = read?.columns ?? [];
   const wall = new Uint8Array(n);
   for (const c of walls) for (let y = c.from; y < c.to; y++) wall[y * w + c.x] = 1;
   const kind = new Uint8Array(n);
@@ -122,18 +133,19 @@ export function analyze(region: Region, art: MetatileArt): Shapes {
     else {
       if (s === 'grass') kind[i] = GRASS;
       if (solid[i] && waterTiles.size && s !== 'door' && art.tilesOf(m).some((t) => waterTiles.has(t))) continue;
-      if (solid[i]) object[i] = count(art.mask(m)) > 6 ? 1 : 0;
+      if (read?.furnished[i]) object[i] = 1;
+      else if (solid[i]) object[i] = count(art.mask(m)) > 6 ? 1 : 0;
       else if (art.table.layer[m] === LAYER_NORMAL && art.topCount(m) > 6) object[i] = 2; // passa por cima
     }
   }
 
-  const placements = new Placer(region, art, id, solid, surface, object, wall, kind, tall).run();
+  const placements = new Placer(region, art, id, solid, surface, object, wall, kind, tall, read).run();
   for (let i = 0; i < n; i++) if (wall[i]) tall[i] = 1;
 
   const floor = new Int16Array(n).fill(-1);
   fillFloor(region, id, kind, art, floor);
   const { heights, levelHeight } = buildHeights(region, solid, surface, kind);
-  return { kind, heights, floor, placements, walls, wall, tall, levelHeight };
+  return { kind, heights, floor, placements, walls, wall, paper: read?.paper ?? new Map(), inset: read?.inset ?? 0, tall, levelHeight };
 }
 
 function count(mask: Uint8Array): number {
@@ -143,33 +155,6 @@ function count(mask: Uint8Array): number {
 }
 
 // ------------------------------------------------------------------ paredes
-
-/** Numa sala, as filas sólidas do topo que não têm chão por baixo são a parede do fundo. */
-function findWalls(region: Region, id: Int16Array, solid: Uint8Array, art: MetatileArt): WallColumn[] {
-  const { w, h } = region;
-  const walls: WallColumn[] = [];
-  const isWall = (i: number) => id[i]! >= 0 && solid[i] === 1 && !art.allGround(id[i]!) && !isVoid(art, id[i]!);
-  for (let x = 0; x < w; x++) {
-    for (let y = 0; y < h; y++) {
-      if (!isWall(y * w + x)) continue;
-      const from = y;
-      while (y < h && isWall(y * w + x)) y++;
-      // a sala tem de continuar por baixo; paredes altas demais são outra coisa
-      if (y < h && y - from <= 4 && id[y * w + x]! >= 0 && !isVoid(art, id[y * w + x]!)) walls.push({ x, from, to: y });
-      break;
-    }
-  }
-  // o papel de parede passa a contar como fundo: o que está à frente é que é objeto
-  for (const wall of walls) for (let y = wall.from; y < wall.to; y++) art.addGround(id[y * w + wall.x]!);
-  return walls;
-}
-
-/** Metatile sem nada, ou todo da mesma cor: o vazio à volta das salas. */
-function isVoid(art: MetatileArt, id: number): boolean {
-  const first = art.color(id, 0);
-  for (let i = 1; i < CELL * CELL; i++) if (art.color(id, i) !== first) return false;
-  return true;
-}
 
 // ------------------------------------------------------------------ objetos
 
@@ -207,6 +192,7 @@ class Placer {
     private readonly wall: Uint8Array,
     private readonly kind: Uint8Array,
     private readonly tall: Uint8Array,
+    private readonly backdrop: Walls | null,
   ) {}
 
   run(): Placement[] {
@@ -237,7 +223,8 @@ class Placer {
           const b = this.id[i + w]!;
           // uma base com muitas coisas diferentes por baixo não continua nelas
           const loose = this.solid[i] === 1 && (below.get(a)?.get(b) ?? 0) * 2 < (below.get(a)?.get(-1) ?? 0) && (below.get(a)?.get(-1) ?? 0) >= 3;
-          if (this.joined(a, b, true, loose)) parent[find(i)] = find(i + w);
+          const upright = this.backdrop?.furnished[i] && this.backdrop.furnished[i + w];
+          if (upright || this.joined(a, b, true, loose)) parent[find(i)] = find(i + w);
         }
       }
     }
@@ -307,7 +294,7 @@ class Placer {
 
   private place(group: Group): void {
     if (!group.cells.some((i) => this.solid[i])) return; // só passa por cima: fica pintado no chão
-    if (group.cells.every((i) => this.wall[i])) return; // janelas e quadros ficam na parede
+    if (group.cells.every((i) => this.wall[i] && !this.backdrop?.furnished[i])) return; // janelas e quadros ficam na parede
     const door = group.cells.some((i) => this.surface[i] === 'door');
     const gw = group.x1 - group.x0 + 1;
     const gh = group.y1 - group.y0 + 1;
@@ -419,7 +406,8 @@ class Placer {
     const solidRows = this.solidRows(group);
     let wallRows = 0;
     for (let y = group.y0; y <= group.y1; y++) if (group.cells.some((i) => this.wall[i] && Math.floor(i / this.region.w) === y)) wallRows++;
-    const stamp = this.stampOf(rows, gw, solidRows, door, wallRows);
+    const inset = this.backdrop?.inset && wallRows && group.cells.some((i) => this.backdrop!.furnished[i]) ? this.backdrop.inset : 0;
+    const stamp = this.stampOf(rows, gw, solidRows, door, wallRows, undefined, this.formOf(group), inset);
     // fica conhecido, para o reconhecer onde a margem o corta
     if (gw <= 3 && !door) rows.forEach((row, i) => i >= gh - solidRows && this.known.set(row.join(), { stamp, phase: gh - 1 - i, period: solidRows }));
     this.emit(stamp, group.x0, group.y1, group.cells);
@@ -455,6 +443,20 @@ class Placer {
     for (const i of group.cells) rows[Math.floor(i / this.region.w) - group.y0]![(i % this.region.w) - group.x0] = this.id[i]!;
     return rows;
   }
+  /** O tipo que o jogo dá às células do grupo; conta o que mais obriga a ser alto. */
+  private formOf(group: Group): Form | undefined {
+    const seen = new Map<Form, number>();
+    for (const i of group.cells) {
+      const f = this.solid[i] ? formOf(this.art.table.game.family, this.art.table.behavior[this.id[i]!]!) : undefined;
+      if (f) seen.set(f, (seen.get(f) ?? 0) + 1);
+    }
+    // um telefone ou um ecrã na ponta de uma mesa comprida não a põe ao alto
+    const across = group.x1 - group.x0 + 1;
+    if ((seen.get('front') ?? 0) * 2 >= across) return 'front';
+    for (const f of ['counter', 'low', 'small'] as const) if (seen.has(f)) return f;
+    return undefined;
+  }
+
   private solidRows(group: Group): number {
     let top = group.y1;
     for (const i of group.cells) if (this.solid[i]) top = Math.min(top, Math.floor(i / this.region.w));
@@ -625,13 +627,13 @@ class Placer {
   }
 
   private readonly stamps = new Map<string, Stamp>();
-  private stampOf(rows: Int16Array[], w: number, solidRows: number, door: boolean, wallRows = 0, kind?: Kind): Stamp {
-    const key = `${w}:${rows.map((r) => r.join()).join('/')}:${solidRows}:${wallRows}`;
+  private stampOf(rows: Int16Array[], w: number, solidRows: number, door: boolean, wallRows = 0, kind?: Kind, form?: Form, inset = 0): Stamp {
+    const key = `${w}:${rows.map((r) => r.join()).join('/')}:${solidRows}:${wallRows}:${form ?? ''}:${inset}`;
     let stamp = this.stamps.get(key);
     if (!stamp) {
       const ids = new Int16Array(w * rows.length);
       rows.forEach((r, i) => ids.set(r, i * w));
-      stamp = { key, kind: 'round', w, h: rows.length, ids, solidRows: Math.min(solidRows, rows.length), wallRows, door };
+      stamp = { key, kind: 'round', w, h: rows.length, ids, solidRows: Math.min(solidRows, rows.length), wallRows, door, form, inset };
       stamp.kind = kind ?? this.kindOf(stamp);
       this.stamps.set(key, stamp);
     }
@@ -651,7 +653,11 @@ class Placer {
     const fill = filled / (pw * ph);
     const lower = image.rowWidth(bottom - 3);
     const widest = image.widest();
-    if (indoor) return fill > 0.8 || pw > 34 ? 'furniture' : ph > 20 && pw < 26 ? 'round' : 'furniture';
+    if (indoor) {
+      if (stamp.form === 'small' && pw <= 18) return 'round';
+      // uma planta, uma estátua, uma jarra: estreita, alta e com recortes
+      return !stamp.form && fill <= 0.8 && pw < 34 && ph > 20 && ph > pw * 1.1 ? 'plant' : 'furniture';
+    }
     if (stamp.door || (pw >= 40 && fill >= 0.8)) return 'box';
     if (ph <= 20) {
       // uma placa assenta num poste; uma cerca tem buracos; uma pedra é cheia

@@ -138,11 +138,19 @@ test.describe('voxels', () => {
     expect(now.x).toBe(27);
     await walk(page, 'up', 2);
     await walk(page, 'up', 2);
-    const room = await settled(page, 2);
+    // a oficina, com um móvel de cada feitio
+    const room = await settled(page, 3);
     expect(room.summary!.neighbours).toBe(0);
-    expect(room.summary!.objects.furniture).toBe(2);
+    expect(room.summary!.objects.furniture).toBeGreaterThan(9);
+    // as bolas em cima da mesa assentam no tampo, não no chão
+    const balls = await page.evaluate(() => {
+      const view = (window.__relevo.app as unknown as { voxels: unknown }).voxels as { figures: { pos: { array: Float32Array }; geometry: { instanceCount: number } }; focus: { y: number } };
+      return Array.from({ length: view.figures.geometry.instanceCount }, (_, i) => view.figures.pos.array[i * 4 + 1]! + view.focus.y).filter((y) => y > 4).length;
+    });
+    expect(balls).toBe(3);
 
-    // o ecrã de ajuda não é o mundo
+    // o ecrã de ajuda não é o mundo; só abre com a sala já toda à vista
+    await runFrames(page, 60);
     await tap(page, 'select', 4, 12);
     await frameByFrame(page);
     await expect.poll(() => showing(page)).toBe(false);

@@ -500,6 +500,39 @@ vale isto.
 - **Combates, menus e título ficam em 2D.** As caixas de texto do mundo
   desenham-se nítidas por cima.
 
+### Móveis e tudo o que está dentro de casa (`furniture.ts`, `walls.ts`)
+
+Um laboratório a sério mostrou uma mesa posta ao alto e máquinas espalmadas na
+parede. Em vez de afinar o que havia, foi-se ver como sete projetos existentes
+tratam cada tipo de objeto. O que se aproveitou, em código próprio:
+
+- **Tudo está desenhado a 45 graus.** Um ponto (x, y, z) cai na linha z − y da
+  imagem. Uma coisa com H píxeis de altura vê-se H linhas mais a norte: as H
+  linhas de baixo são a frente e as outras são o tampo. Só falta um número por
+  peça. A versão anterior procurava a mudança de cor sem limites e, numa mesa
+  lisa, encontrava a errada.
+- **De onde vem H, por ordem**: do que o desenho passa para lá do chão que
+  ocupa; do tipo que o jogo dá à célula (estante, ecrã, balcão, jarra); do
+  costume (uma mesa tem oito a doze píxeis). A cor só escolhe dentro desse
+  intervalo, por isso errar são dois ou três píxeis.
+- **Lê-se coluna a coluna.** Um balcão em L mantém o canto, uma mesa redonda
+  fica redonda, e um ecrã em cima de uma secretária é mais alto do que ela.
+- **Móveis desenhados dentro da parede.** Os jogos fazem a parede com três filas
+  de células e metem lá os armários, muitas vezes na mesma camada do papel de
+  parede. O papel é o que se alcança a partir do cimo sem mudar de cor; o que
+  sobra e assenta no chão é móvel. A parede recua doze píxeis para lhes dar
+  fundo, o que não muda o sítio de nada, porque ali ninguém anda. Quadros e
+  janelas não chegam ao chão e continuam pintados.
+- **O que está em cima de uma mesa sobe para o tampo**, se for pequeno. Uma
+  pessoa numa célula com móvel está sentada: fica no chão, como no jogo.
+- **Não se copiaram as listas.** A mais completa (peça a peça, sala a sala) não
+  tem licença que a cubra, e só servia um dos jogos. As regras gerais servem
+  todos. O preço é errarem onde uma lista feita à mão acertaria.
+- **Os tipos de célula são factos numéricos** (`formOf` em `games.ts`), como os
+  endereços.
+- O homebrew ganhou uma oficina com um exemplar de cada feitio, incluindo
+  móveis nas duas camadas da parede e da mesma cor que ela.
+
 ### Porque não se usou um dos projetos que já existem
 
 Pesquisado a meio do trabalho (devia ter sido no início). Há vários:

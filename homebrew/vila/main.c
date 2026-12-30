@@ -9,7 +9,7 @@
 #define UNDEFINED 0x3FF
 
 enum { DOWN = 1, UP, LEFT, RIGHT };
-enum { TOWN, ROUTE, ROOM };
+enum { TOWN, ROUTE, ROOM, LAB };
 
 /* ------------------------------------------------------------------ mapas */
 
@@ -20,13 +20,14 @@ static const struct MapConnections RouteConnections = {1, RouteSouth};
 static const struct MapHeader HeaderTown = {&LayoutTown, 0, 0, &TownConnections, 0, 1, 0, 0, 2, 1, {0}};
 static const struct MapHeader HeaderRoute = {&LayoutRoute, 0, 0, &RouteConnections, 0, 2, 0, 0, 2, 3, {0}};
 static const struct MapHeader HeaderRoom = {&LayoutRoom, 0, 0, 0, 0, 3, 0, 0, 0, 8, {0}};
-static const struct MapHeader* const Group0[] = {&HeaderTown, &HeaderRoute, &HeaderRoom};
+static const struct MapHeader HeaderLab = {&LayoutLab, 0, 0, 0, 0, 4, 0, 0, 0, 8, {0}};
+static const struct MapHeader* const Group0[] = {&HeaderTown, &HeaderRoute, &HeaderRoom, &HeaderLab};
 const struct MapHeader* const* const MapGroups[] = {Group0};
 
 struct Npc {
 	u8 map;
 	u8 x, y;
-	u8 graphics; /* paleta de personagem; 3 = arca */
+	u8 graphics; /* paleta de personagem; 3 = arca, 4 = bola */
 	u8 facing;
 	u8 wanders;
 	const u8* text;
@@ -37,6 +38,10 @@ static const struct Npc Npcs[] = {
 	{TOWN, 32, 24, 3, DOWN, 0, TextChest},
 	{ROUTE, 21, 15, 2, LEFT, 0, TextElder},
 	{ROOM, 8, 5, 1, DOWN, 0, TextRoom},
+	{LAB, 7, 6, 2, DOWN, 0, TextLab},
+	{LAB, 9, 5, 4, DOWN, 0, TextBall},
+	{LAB, 10, 5, 4, DOWN, 0, TextBall},
+	{LAB, 11, 5, 4, DOWN, 0, TextBall},
 };
 #define N_NPCS (sizeof(Npcs) / sizeof(Npcs[0]))
 #define MAX_OBJECTS 6
@@ -170,7 +175,7 @@ static void fill_backup(void) {
 }
 
 static u32 tile_bytes(const struct Tileset* set) {
-	return set == &TilesetTown ? TileBytesTown : set == &TilesetRoute ? TileBytesRoute : set == &TilesetRoom ? TileBytesRoom : TileBytesPrimary;
+	return set == &TilesetTown ? TileBytesTown : set == &TilesetRoute ? TileBytesRoute : set == &TilesetRoom ? TileBytesRoom : set == &TilesetLab ? TileBytesLab : TileBytesPrimary;
 }
 static void load_tileset(const struct Tileset* set, u32 at) {
 	volatile void* to = (volatile void*) (0x06000000 + at * 32);
@@ -187,7 +192,7 @@ static void load_palettes(void) {
 	for (int i = 0; i < 16; ++i) {
 		gPlttUnfaded[15 * 16 + i] = FontPalette[i];
 	}
-	for (int i = 0; i < 64; ++i) {
+	for (int i = 0; i < 80; ++i) {
 		gPlttUnfaded[256 + i] = ObjPalettes[i];
 	}
 }
@@ -229,7 +234,7 @@ static void spawn(int i, int x, int y, int graphics, int facing, int isPlayer) {
 	s->inUse = 1;
 	s->coordOffsetEnabled = 1;
 	s->centerToCornerX = -8;
-	s->centerToCornerY = graphics == 3 ? -8 : -16;
+	s->centerToCornerY = graphics >= 3 ? -8 : -16;
 	/* o velho usa a tabela de partes, como as figuras grandes */
 	s->subspriteTables = graphics == 2 ? HalfTables : 0;
 	s->subspriteTableNum = graphics == 2;
@@ -274,26 +279,26 @@ static void place_sprite(int i, int left, int jumping) {
 	/* posição no ecrã menos o deslocamento comum, como manda o formato */
 	int cx = gSave.pos.x * 16 + (s8) (gCameraOffset.xPix + gCameraPanX - gCameraOffset.xTile * 8);
 	int cy = gSave.pos.y * 16 + (s8) (gCameraOffset.yPix + gCameraPanY + 8 - gCameraOffset.yTile * 8);
-	int height = o->graphicsId == 3 ? 16 : 32;
+	int height = o->graphicsId >= 3 ? 16 : 32;
 	s->x = mx - cx - gCoordOffsetX + 8;
 	s->y = my + 16 - height - cy - gCoordOffsetY - s->centerToCornerY;
 	s->y2 = jumping ? -arc[(32 - jumping) >> 1] : 0;
 	int frame;
 	int flip = 0;
-	if (o->graphicsId == 3) {
-		frame = OBJ_CHEST;
+	if (o->graphicsId >= 3) {
+		frame = o->graphicsId == 3 ? OBJ_CHEST : OBJ_BALL;
 	} else {
 		int walk = left ? ((g.total >> 3) & 1 ? 1 + ((g.total >> 4) & 1) : 0) : 0;
 		frame = ((dir == UP ? 3 : dir == DOWN ? 0 : 6) + walk) * 8;
 		flip = dir == RIGHT;
 	}
-	int shape = o->graphicsId == 3 ? 0 : 2;
-	int size = o->graphicsId == 3 ? 1 : 2;
+	int shape = o->graphicsId >= 3 ? 0 : 2;
+	int size = o->graphicsId >= 3 ? 1 : 2;
 	int sx = s->x + s->x2 + s->centerToCornerX + gCoordOffsetX;
 	int sy = s->y + s->y2 + s->centerToCornerY + gCoordOffsetY;
 	s->oam[0] = (sy & 0xFF) | (shape << 14);
 	s->oam[1] = (sx & 0x1FF) | (flip << 12) | (size << 14);
-	s->oam[2] = frame | (2 << 10) | ((o->graphicsId == 3 ? 3 : o->graphicsId) << 12);
+	s->oam[2] = frame | (2 << 10) | (o->graphicsId << 12);
 	s->invisible = 0;
 }
 static u16 OamBuffer[4 * 32];
@@ -303,7 +308,7 @@ static void build_oam(void) {
 	for (int y = 176; y > -40; y -= 1) {
 		for (int i = 0; i < g.objects; ++i) {
 			const struct Sprite* s = &gSprites[i];
-			int sy = s->y + s->centerToCornerY + gCoordOffsetY + (gObjectEvents[i].graphicsId == 3 ? 16 : 32);
+			int sy = s->y + s->centerToCornerY + gCoordOffsetY + (gObjectEvents[i].graphicsId >= 3 ? 16 : 32);
 			int sx = s->x + s->centerToCornerX + gCoordOffsetX;
 			if (sy != y || sx < -32 || sx > 240 || n > 28) {
 				continue;
@@ -397,13 +402,13 @@ static void begin_step(int dir) {
 	if (dir == UP && behavior == 0x69) {
 		g.homeX = o->currentCoords.x - OFFSET;
 		g.homeY = o->currentCoords.y - OFFSET;
-		g.warpTo = ROOM;
-		g.warpX = 5;
-		g.warpY = 7;
+		g.warpTo = g.homeX > 20 ? LAB : ROOM;
+		g.warpX = g.warpTo == LAB ? 7 : 5;
+		g.warpY = g.warpTo == LAB ? 12 : 7;
 		g.fadeStep = 1;
 		return;
 	}
-	if (dir == DOWN && behavior == 0x65 && g.current == ROOM) {
+	if (dir == DOWN && behavior == 0x65 && g.current >= ROOM) {
 		g.warpTo = TOWN;
 		g.warpX = g.homeX;
 		g.warpY = g.homeY;
@@ -518,7 +523,7 @@ static void overworld(void) {
 		g.fade += g.fadeStep;
 		if (g.fade == 16) {
 			REG_DISPCNT = DCNT_BLANK;
-			enter_map(g.warpTo, g.warpX, g.warpY, g.warpTo == ROOM ? UP : DOWN);
+			enter_map(g.warpTo, g.warpX, g.warpY, g.warpTo >= ROOM ? UP : DOWN);
 			g.fadeStep = -1;
 		} else if (!g.fade) {
 			g.fadeStep = 0;
@@ -550,7 +555,7 @@ static void overworld(void) {
 }
 
 int main(void) {
-	for (int i = 0; i < 64; ++i) {
+	for (int i = 0; i < 80; ++i) {
 		gSprites[i].inUse = 0;
 	}
 #ifdef SAVE_POINTER

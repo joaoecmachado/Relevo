@@ -1,0 +1,198 @@
+/**
+ * Vistoria: percorre um mapa já analisado e procura o que ficou mal, sem ser
+ * preciso ninguém olhar. Serve os testes e a verificação que cada pessoa pode
+ * fazer ao seu próprio jogo, no seu aparelho.
+ *
+ * Nada do que sai daqui são gráficos: só posições, medidas e contagens.
+ */
+import { CELL } from './art';
+import type { MetatileArt } from './art';
+import { ATLAS_COLUMNS, buildStamp, PART_ALL, PART_BOTTOM } from './geometry';
+import type { MeshData } from './geometry';
+import type { PaddedRegion } from './region';
+import { furnitureModel } from './furniture';
+import { FLAT, MASS, StampImage } from './shapes';
+import type { Shapes, Stamp } from './shapes';
+
+/** O que pode estar mal, do mais ao menos grave. */
+export type Fault =
+  /** A análise rebentou. */
+  | 'error'
+  /** Falta um bocado da parede do fundo. */
+  | 'wall-gap'
+  /** Um objeto sólido em cima de chão por onde se anda. */
+  | 'in-the-way'
+  /** Visto a 45 graus não é o que o jogo desenha. */
+  | 'mismatch'
+  /** Muito mais alto do que largo: quase sempre uma coluna mal separada. */
+  | 'tower'
+  /** Uma coisa sólida que ficou pintada no chão. */
+  | 'flat'
+  /** Um móvel cuja altura não se vê em lado nenhum: levou a de uma mesa. */
+  | 'guess';
+
+export interface Finding {
+  fault: Fault;
+  /** Célula do mapa. */
+  x: number;
+  y: number;
+  /** Quantas células, ou que fração, conforme o caso. */
+  size: number;
+  /** Metatiles envolvidos, para se saber de que se está a falar sem o mostrar. */
+  ids: number[];
+}
+
+/** Fração dos píxeis de um objeto que, vistos a 45 graus, não são os do desenho. */
+export function mismatchAt45(stamp: Stamp, art: MetatileArt, mesh: MeshData): number {
+  const image = new StampImage(stamp, art);
+  const { w, h } = image;
+  const near = new Float32Array(w * h).fill(-Infinity);
+  const seen = new Int16Array(w * h).fill(-1);
+  const { position: p, uv, cell, index } = mesh;
+  for (let q = 0; q < index.length; q += 6) {
+    const a = index[q]! & ~3;
+    const c = a + 2;
+    const xa = p[a * 3]!, xc = p[c * 3]!;
+    const ra = p[a * 3 + 2]! - p[a * 3 + 1]! + h, rc = p[c * 3 + 2]! - p[c * 3 + 1]! + h;
+    const da = p[a * 3 + 2]! + p[a * 3 + 1]!, dc = p[c * 3 + 2]! + p[c * 3 + 1]!;
+    if (Math.abs(xc - xa) < 0.01 || Math.abs(rc - ra) < 0.01) continue; // de lado não se vê
+    const column = cell[a * 4]!;
+    const row = cell[a * 4 + 1]!;
+    const part = Math.floor(row / (1024 / ATLAS_COLUMNS));
+    const id = (row % (1024 / ATLAS_COLUMNS)) * ATLAS_COLUMNS + column;
+    const mask = part === PART_ALL || part === PART_BOTTOM ? null : art.mask(id);
+    for (let y = Math.max(0, Math.ceil(Math.min(ra, rc) - 0.5)); y < Math.min(h, Math.max(ra, rc) - 0.5); y++) {
+      const t = (y + 0.5 - ra) / (rc - ra);
+      for (let x = Math.max(0, Math.ceil(Math.min(xa, xc) - 0.5)); x < Math.min(w, Math.max(xa, xc) - 0.5); x++) {
+        const s = (x + 0.5 - xa) / (xc - xa);
+        const u = Math.min(CELL - 1, Math.floor((uv[a * 2]! + (uv[c * 2]! - uv[a * 2]!) * s) / 16 - column * CELL));
+        const v = Math.min(CELL - 1, Math.floor((uv[a * 2 + 1]! + (uv[c * 2 + 1]! - uv[a * 2 + 1]!) * t) / 16 - row * CELL));
+        const i = v * CELL + u;
+        if (u < 0 || v < 0 || (mask && !mask[i])) continue;
+        const depth = da + (dc - da) * t;
+        if (depth <= near[y * w + x]!) continue;
+        near[y * w + x] = depth;
+        seen[y * w + x] = art.color(id, i);
+      }
+    }
+  }
+  let drawn = 0;
+  let wrong = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!image.at(x, y)) continue;
+      drawn++;
+      const id = stamp.ids[Math.floor(y / CELL) * stamp.w + Math.floor(x / CELL)]!;
+      if (seen[y * w + x] !== art.color(id, (y % CELL) * CELL + (x % CELL))) wrong++;
+    }
+  }
+  return drawn ? wrong / drawn : 0;
+}
+
+const STEP = 4;
+/** Chão ocupado por uma malha, em quadrados de STEP píxeis: a altura de cada um. */
+function footprint(mesh: MeshData): Map<string, number> {
+  const out = new Map<string, number>();
+  const { position: p, normal, index } = mesh;
+  for (let q = 0; q < index.length; q += 6) {
+    const a = index[q]! & ~3;
+    if (normal[a * 4 + 1]! < 60) continue; // só o que está virado para cima
+    const xs = [0, 1, 2, 3].map((k) => p[(a + k) * 3]!);
+    const zs = [0, 1, 2, 3].map((k) => p[(a + k) * 3 + 2]!);
+    const y = Math.min(...[0, 1, 2, 3].map((k) => p[(a + k) * 3 + 1]!));
+    for (let z = Math.floor(Math.min(...zs) / STEP); z * STEP + STEP / 2 < Math.max(...zs); z++) {
+      if (z * STEP + STEP / 2 < Math.min(...zs)) continue;
+      for (let x = Math.floor(Math.min(...xs) / STEP); x * STEP + STEP / 2 < Math.max(...xs); x++) {
+        if (x * STEP + STEP / 2 < Math.min(...xs)) continue;
+        const key = `${x},${z}`;
+        out.set(key, Math.max(out.get(key) ?? 0, y));
+      }
+    }
+  }
+  return out;
+}
+
+export interface Inspection {
+  findings: Finding[];
+  /** Objetos de cada feitio. */
+  pieces: Record<string, number>;
+  triangles: number;
+}
+
+export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, palette: Uint16Array): Inspection {
+  const { w, h, cells, x0, y0, own, indoor } = region;
+  const findings: Finding[] = [];
+  const pieces: Record<string, number> = {};
+  let triangles = 0;
+  const id = (i: number) => cells[i]! & 0x3ff;
+  const free = (i: number) => (cells[i]! & 0xc00) === 0;
+  // a margem à volta repete-se: só interessa o próprio mapa
+  const inside = (x: number, y: number) => x + x0 >= 0 && y + y0 >= 0 && x < w + x0 && y < h + y0;
+
+  const studied = new Map<Stamp, { mesh: MeshData; ground: Map<string, number>; wrong: number; sure: boolean }>();
+  for (const p of shapes.placements) {
+    if (!own[p.y * w + p.x] || !inside(p.x, p.y)) continue;
+    const { stamp } = p;
+    pieces[stamp.kind] = (pieces[stamp.kind] ?? 0) + 1;
+    let s = studied.get(stamp);
+    if (!s) {
+      const mesh = buildStamp(stamp, art, palette);
+      const flat = stamp.kind === 'furniture';
+      s = { mesh, ground: footprint(mesh), wrong: flat ? mismatchAt45(stamp, art, mesh) : 0, sure: !flat || furnitureModel(new StampImage(stamp, art), art, palette).sure };
+      studied.set(stamp, s);
+    }
+    triangles += s.mesh.index.length / 3;
+    const at = { x: p.x + x0, y: p.y + y0, ids: [...new Set(stamp.ids)].filter((m) => m >= 0) };
+    if (!s.sure) findings.push({ fault: 'guess', ...at, size: 1 });
+    if (s.wrong > 0.2) findings.push({ fault: 'mismatch', ...at, size: s.wrong });
+    if (stamp.kind !== 'box' && s.mesh.height > 40 && s.mesh.height > stamp.w * CELL * 2.6) findings.push({ fault: 'tower', ...at, size: s.mesh.height });
+
+    // células livres com mais de metade do chão tapado por alguma coisa que não seja rasteira
+    const covered = new Map<number, number>();
+    for (const [key, height] of s.ground) {
+      if (height < 5) continue;
+      const [gx, gz] = key.split(',').map(Number) as [number, number];
+      const cx = p.x + Math.floor((gx * STEP) / CELL);
+      const cy = p.y + 1 + Math.floor((gz * STEP) / CELL);
+      if (!inside(cx, cy)) continue;
+      const i = cy * w + cx;
+      if (free(i) && !shapes.wall[i] && !shapes.paper.has(i)) covered.set(i, (covered.get(i) ?? 0) + 1);
+    }
+    const blocked = [...covered].filter(([, n]) => n > (CELL / STEP) ** 2 / 2);
+    if (blocked.length) {
+      const [i] = blocked[0]!;
+      findings.push({ fault: 'in-the-way', x: (i % w) + x0, y: Math.floor(i / w) + y0, size: blocked.length, ids: at.ids });
+    }
+  }
+
+  // sólido, com desenho próprio, e mesmo assim deitado: juntam-se as células pegadas
+  const lying = new Set<number>();
+  for (let i = 0; i < w * h; i++) {
+    if (!own[i] || free(i) || shapes.kind[i] !== FLAT || shapes.wall[i] || art.isVoid(id(i))) continue;
+    if (!inside(i % w, Math.floor(i / w))) continue;
+    if (art.mask(id(i)).reduce((n, v) => n + v, 0) > 60) lying.add(i);
+  }
+  while (lying.size) {
+    const [first] = lying as unknown as [number];
+    const group = [first!];
+    lying.delete(first!);
+    for (let k = 0; k < group.length; k++) {
+      for (const d of [-1, 1, -w, w]) {
+        if (!lying.delete(group[k]! + d)) continue;
+        group.push(group[k]! + d);
+      }
+    }
+    findings.push({ fault: 'flat', x: (first! % w) + x0, y: Math.floor(first! / w) + y0, size: group.length, ids: [...new Set(group.map(id))] });
+  }
+
+  if (indoor && shapes.walls.length > 2) {
+    const have = new Set(shapes.walls.map((c) => c.x));
+    const top = Math.min(...shapes.walls.map((c) => c.from));
+    for (let x = Math.min(...have); x < Math.max(...have); x++) {
+      if (have.has(x)) continue;
+      const i = top * w + x;
+      if (!free(i) && !art.isVoid(id(i)) && shapes.kind[i] !== MASS) findings.push({ fault: 'wall-gap', x: x + x0, y: top + y0, size: 1, ids: [id(i)] });
+    }
+  }
+  return { findings, pieces, triangles };
+}

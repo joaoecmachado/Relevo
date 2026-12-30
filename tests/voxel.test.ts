@@ -7,6 +7,8 @@ import { carryFade } from '../src/voxel/atlas';
 import { Bus, lz77 } from '../src/voxel/bus';
 import { readField } from '../src/voxel/field';
 import { detectGame } from '../src/voxel/games';
+import { inspect, mismatchAt45 } from '../src/voxel/check';
+import { furnitureModel, topAt } from '../src/voxel/furniture';
 import { buildStamp, buildTerrain } from '../src/voxel/geometry';
 import { borderCell, connectionOrigin, mapHeaderAddress, NORTH, readMap, romCells } from '../src/voxel/maps';
 import { buildRegion } from '../src/voxel/region';
@@ -19,6 +21,8 @@ const ROMS = { F: 'public/demo/relevo-vila.gba', E: 'tests/roms/vila-e.gba', S: 
 const TOWN = 0;
 const ROUTE = 1;
 const ROOM = 2;
+/** A oficina: um exemplar de cada feitio de móvel. */
+const LAB = 3;
 
 function open(path: string) {
   const rom = new Uint8Array(readFileSync(join(root, path)));
@@ -172,6 +176,71 @@ describe.each(Object.entries(ROMS))('disposição %s', (_, path) => {
     expect(buildStamp(shelf.stamp, art, palette).height).toBeGreaterThan(24);
     const table = objects.find((o) => o.w === 3)!;
     expect(buildStamp(table.stamp, art, palette).height).toBeLessThan(14);
+  });
+
+  describe('móveis', () => {
+    const { shapes, region, objects, art, palette } = study(LAB);
+    const at = (x: number, y: number) => objects.find((o) => x >= o.x && x < o.x + o.w && y <= o.y && y > o.y - o.h)!;
+    const model = (x: number, y: number) => furnitureModel(new StampImage(at(x, y).stamp, art), art, palette);
+    const heights = (x: number, y: number) => [...new Set(model(x, y).columns.flatMap((c) => c.map((r) => r.height)))];
+
+    it('cada um tem a altura com que foi desenhado', () => {
+      // [célula, altura no desenho]: nenhuma pode falhar por mais de dois píxeis
+      const drawn: [string, number, number, number][] = [
+        ['mesa', 10, 5, 7], ['máquina redonda', 2, 5, 9], ['caixote', 0, 4, 13], ['estante', 1, 8, 19], ['televisão', 3, 10, 17], ['cama', 5, 11, 8], ['balcão', 10, 11, 10],
+      ];
+      for (const [name, x, y, want] of drawn) for (const h of heights(x, y)) expect(Math.abs(h - want), `${name}: ${h} em vez de ${want}`).toBeLessThanOrEqual(2);
+    });
+
+    it('visto a 45 graus é o próprio desenho', () => {
+      for (const o of objects.filter((o) => o.kind === 'furniture')) {
+        expect(mismatchAt45(o.stamp, art, buildStamp(o.stamp, art, palette)), `${o.x},${o.y}`).toBeLessThan(0.12);
+      }
+      // e a medida dá mesmo pelos erros: a mesa seis píxeis fora do sítio
+      const table = at(10, 5).stamp;
+      const moved = buildStamp(table, art, palette);
+      for (let i = 2; i < moved.position.length; i += 3) moved.position[i]! -= 6;
+      expect(mismatchAt45(table, art, moved)).toBeGreaterThan(0.2);
+    });
+
+    it('o que o jogo desenha dentro da parede sai dela, e o quadro e a janela ficam', () => {
+      expect(shapes.walls).toHaveLength(15);
+      expect(shapes.walls.every((c) => c.to - c.from === 3)).toBe(true);
+      expect(shapes.inset).toBeGreaterThan(0);
+      // máquina, máquina baixa, ecrã em cima da secretária, estantes
+      expect(heights(0, 2)[0]).toBeGreaterThan(17);
+      expect(heights(1, 2)[0]).toBeLessThan(16);
+      expect(heights(3, 2).length).toBeGreaterThan(1);
+      expect(heights(12, 2)[0]).toBeGreaterThan(22);
+      const wall = (x: number, y: number) => shapes.paper.has((y - region.y0) * region.w + x - region.x0);
+      expect(wall(12, 1)).toBe(true);
+      expect(wall(7, 0) || wall(7, 1) || wall(8, 1)).toBe(false);
+    });
+
+    it('sabe-se a que altura pousar o que está em cima da mesa', () => {
+      const table = at(10, 5);
+      const top = topAt(model(10, 5), 24, table.h * 16 - 8)!;
+      expect(top.height).toBeGreaterThan(5);
+      expect(top.foot - top.back).toBeGreaterThan(9);
+      // o balcão em L mantém o canto: os dois braços acabam em sítios diferentes
+      const feet = model(10, 11).columns.map((c) => c[c.length - 1]!.foot);
+      expect(Math.max(...feet) - Math.min(...feet)).toBe(16);
+    });
+  });
+
+  it('a vistoria não encontra nada nos mapas de teste, e encontra o que se estragar', () => {
+    for (const num of [TOWN, ROUTE, ROOM, LAB]) {
+      const { region, shapes, art, palette } = study(num);
+      const { findings, pieces } = inspect(region, shapes, art, palette);
+      expect(findings, `mapa ${num}`).toEqual([]);
+      expect(Object.values(pieces).reduce((a, b) => a + b, 0)).toBeGreaterThan(1);
+    }
+    const { region, shapes, art, palette } = study(LAB);
+    // tira-se uma coluna à parede e põe-se a mesa um passo para o lado de quem anda
+    const broken = { ...shapes, walls: shapes.walls.filter((c) => c.x !== 6 - region.x0), placements: shapes.placements.map((p) => (p.stamp.w === 3 && p.y + region.y0 === 5 ? { ...p, y: p.y + 1 } : p)) };
+    const faults = inspect(region, broken, art, palette).findings.map((f) => f.fault);
+    expect(faults).toContain('wall-gap');
+    expect(faults).toContain('in-the-way');
   });
 
   it('a geometria só aponta para píxeis do próprio metatile e não tem buracos nos números', () => {

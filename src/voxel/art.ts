@@ -125,6 +125,10 @@ export class MetatileArt {
     }
     return mask;
   }
+  /** Diz à mão que píxeis são objeto: numa parede, as camadas não chegam para saber. */
+  setMask(id: number, mask: Uint8Array): void {
+    this.masks[id] = mask;
+  }
   /** Já se decidiu o que neste metatile é objeto (e portanto já não muda). */
   decided(id: number): boolean {
     return this.masks[id] !== undefined;
@@ -141,6 +145,15 @@ export class MetatileArt {
       if (n > most) [most, best] = [n, c];
     }
     return best;
+  }
+
+  /** Uma célula toda da mesma cor escura é o vazio à volta de uma sala. */
+  isVoid(id: number): boolean {
+    const first = this.color(id, 0);
+    const c = first ? this.palette[first]! : 0;
+    if ((c & 31) + ((c >> 5) & 31) + ((c >> 10) & 31) > 14) return false;
+    for (let i = 1; i < PX; i++) if (this.color(id, i) !== first) return false;
+    return true;
   }
 
   /** Quantos píxeis tem a camada de cima. */

@@ -197,12 +197,12 @@ struct SaveBlock1 {
 #define CB2_OTHER ((const void*) 0x08002001)
 
 extern const u16 Palettes[];
-extern const struct Tileset TilesetPrimary, TilesetTown, TilesetRoute, TilesetRoom;
-extern const u32 TileBytesPrimary, TileBytesTown, TileBytesRoute, TileBytesRoom;
-extern const struct MapLayout LayoutTown, LayoutRoute, LayoutRoom;
+extern const struct Tileset TilesetPrimary, TilesetTown, TilesetRoute, TilesetRoom, TilesetLab;
+extern const u32 TileBytesPrimary, TileBytesTown, TileBytesRoute, TileBytesRoom, TileBytesLab;
+extern const struct MapLayout LayoutTown, LayoutRoute, LayoutRoom, LayoutLab;
 extern const u32 ObjTiles[], ObjTileBytes, FontTiles[], FontTileBytes;
 extern const u16 ObjPalettes[], FontPalette[];
-extern const u8 TextSign[], TextFriend[], TextElder[], TextChest[], TextRoom[], TextHelp[];
+extern const u8 TextSign[], TextFriend[], TextElder[], TextChest[], TextRoom[], TextLab[], TextBall[], TextHelp[];
 
 _Static_assert(sizeof(struct Tileset) == 0x18, "Tileset");
 _Static_assert(sizeof(struct MapHeader) == 0x1C, "MapHeader");

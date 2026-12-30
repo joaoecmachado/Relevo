@@ -473,7 +473,15 @@ export class VoxelView {
         flat = s.h <= 8 && s.w >= s.h && !(owner && bottom < owner.y + owner.h - 10);
         if (flat) z = bottom - s.h / 2;
       }
-      items.push({ s, x, z, ground: this.heightAt(x, Math.min(z, bottom - 8)), lift, flat });
+      let ground = this.heightAt(x, Math.min(z, bottom - 8));
+      // uma coisa pequena numa célula com um móvel está em cima dele. Uma
+      // pessoa não: está sentada, e o jogo desenha-a a partir do chão.
+      const table = s.object && s.h <= 16 ? this.current!.tableAt(x, bottom - 8) : null;
+      if (table && table.front - table.back >= 4) {
+        ground += table.height;
+        z = Math.max(table.back + 3, Math.min(table.front - 2, z + table.height));
+      }
+      items.push({ s, x, z, ground, lift, flat });
     }
     const fill = (target: VoxelView['figures'], list: Item[]) => {
       const pos = target.pos.array as Float32Array;

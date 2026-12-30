@@ -138,8 +138,37 @@ export function surfaceOf(family: Family, behavior: number): Surface {
   if (behavior === 0x19 || behavior === 0x1a || behavior === 0x1b) return family === 'F' ? 'water' : 'ground';
   if (behavior >= 0x38 && behavior <= 0x3f) return 'ledge';
   if (behavior >= 0x50 && behavior <= 0x53) return 'water'; // correntes
-  if (behavior === 0x60 || behavior === 0x69 || behavior === 0x8d) return 'door';
+  if (behavior === 0x60 || behavior === 0x69 || (behavior === 0x8d && family !== 'F')) return 'door';
   if (behavior === 0x80) return 'counter';
   if (behavior === 0x84 && family === 'F') return 'sign';
   return 'ground';
+}
+
+/**
+ * O que o próprio jogo diz de um móvel, quando lhe dá um comportamento para
+ * se poder examinar: `front` vê-se de frente e é alto (estantes, ecrãs,
+ * máquinas), `counter` é um balcão, `low` está pousado numa mesa ou é uma,
+ * `small` é uma coisa redonda de uma célula (jarra, caixote do lixo).
+ */
+export type Form = 'front' | 'counter' | 'low' | 'small';
+
+const FORMS: Record<'F' | 'ES', Record<number, Form>> = {
+  F: {
+    0x80: 'counter',
+    0x81: 'front', 0x82: 'front', 0x83: 'front', 0x86: 'front', 0x89: 'front', 0x8a: 'front', 0x8b: 'front', 0x8d: 'front',
+    0x95: 'front', 0x97: 'front', 0x9e: 'front', 0x9f: 'front', 0xa0: 'front', 0xa1: 'front', 0xa3: 'front',
+    0x8c: 'low', 0x90: 'low', 0x93: 'low', 0x96: 'low', 0x99: 'low', 0x9b: 'low',
+    0x9a: 'small',
+  },
+  ES: {
+    0x80: 'counter',
+    0x83: 'front', 0x86: 'front', 0x89: 'front', 0xb0: 'front', 0xb1: 'front', 0xc4: 'front', 0xc5: 'front',
+    0xe0: 'front', 0xe1: 'front', 0xe2: 'front', 0xe5: 'front',
+    0x8a: 'low', 0xe6: 'low',
+    0xe3: 'small', 0xe4: 'small',
+  },
+};
+
+export function formOf(family: Family, behavior: number): Form | undefined {
+  return FORMS[family === 'F' ? 'F' : 'ES'][behavior];
 }

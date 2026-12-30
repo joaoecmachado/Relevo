@@ -38,6 +38,7 @@ PALS[5] = ['#000000', '#473933', '#8a7163', '#a58977', '#c3a791', '#6a554a', GRO
 PALS[6] = ['#000000', '#472d1b', '#875831', '#b37d48', '#d5a569', '#f2ebda', '#2b2633', '#e65b5b'];
 PALS[7] = ['#000000', '#2b2633', '#dbbb8c', '#caa774', '#ebd1a5', '#e8e2f1', '#d0c7de', '#a89cbe', '#b7543f', '#da795d', '#8b5b35', '#b37d48', '#6a4226', '#5cb657', '#3d7f4b', '#72b7ea'];
 PALS[8] = ['#000000', '#5a2a1a', '#a8481f', '#cf6a24', '#e8923a', '#f8c25a', '#573820', '#83552e', '#a8763e', '#ffe08a', '#7c3a1c'];
+PALS[9] = ['#000000', '#2b2b3a', '#f0f0ee', '#cfcfd8', '#9a9aae', '#5e5e74', '#7fb184', '#4f8a5c', '#d2563c', '#ee8a62', '#4f86d6', '#9cc8f2', '#e2c14e', '#a98f34', '#5fc074', '#a6ec9c'];
 const NUM_PRIMARY_PALS = VARIANT === 'F' ? 7 : 6;
 const PRIMARY = VARIANT === 'F' ? 640 : 512;
 
@@ -259,7 +260,7 @@ function stairs(c: Canvas, cx: number, cy: number): void {
 
 // -------------------------------------------------------------------- mapas
 
-const MB = { TALL_GRASS: 2, WATER: VARIANT === 'F' ? 0x15 : 0x10, SIGN: VARIANT === 'F' ? 0x84 : 0, DOOR: 0x69, JUMP_SOUTH: 0x3b, EXIT: 0x65 };
+const MB = { TALL_GRASS: 2, WATER: VARIANT === 'F' ? 0x15 : 0x10, SIGN: VARIANT === 'F' ? 0x84 : 0, DOOR: 0x69, JUMP_SOUTH: 0x3b, EXIT: 0x65, COUNTER: 0x80, SHELF: VARIANT === 'F' ? 0x81 : 0xe1, SCREEN: 0x86, BIN: VARIANT === 'F' ? 0x9a : 0xe4 };
 
 interface Cell { solid: boolean; elevation: number; behavior: number; over: boolean }
 
@@ -438,6 +439,123 @@ const room = newMap('sala', 11, 9);
   for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) g.set(5 * 16 + i, 8 * 16 + j, 7, j > 12 ? 1 : 9);
 }
 
+/**
+ * A oficina: um exemplar de cada feitio de móvel, desenhado como estes jogos
+ * desenham (a 45 graus: H píxeis de altura são H linhas para norte).
+ */
+const LAB_W = 15, LAB_H = 14;
+const lab = newMap('oficina', LAB_W, LAB_H);
+{
+  const { ground: g, objects: o, cells } = lab;
+  const B = 9;
+  const solid = (x: number, y: number, w = 1, h = 1, b = 0) => {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const c = cells[(y + j) * LAB_W + x + i]!; c.solid = true; c.behavior = b; }
+  };
+  for (let y = 0; y < LAB_H * 16; y++) for (let x = 0; x < LAB_W * 16; x++) {
+    // três filas de parede, com os móveis desenhados dentro dela e uma faixa de chão à sombra no fim
+    if (y < 48) g.set(x, y, B, y < 2 || y === 43 ? 1 : y < 8 ? 3 : y === 8 ? 4 : y > 43 ? (y > 46 ? 3 : 4) : y > 36 ? 13 : 2);
+    else g.set(x, y, B, (x + (y >> 3) * 5) % 16 === 0 && (y & 7) < 6 ? 4 : (y & 7) === 7 ? 3 : 2);
+  }
+  solid(0, 0, LAB_W, 3);
+  /** Em que camada se desenha: os jogos põem os móveis da parede ora numa, ora noutra. */
+  let on = o;
+  const rect = (x: number, y: number, w: number, h: number, c: number) => on.rect(x, y, w, h, B, c);
+  /** Caixa: contorno, tampo e frente de `front` linhas. */
+  const crate = (x: number, y: number, w: number, h: number, front: number, top: number, face: number) => {
+    rect(x, y, w, h, 1);
+    rect(x + 1, y + 1, w - 2, h - front - 1, top);
+    rect(x + 1, y + h - front + 1, w - 2, front - 2, face);
+  };
+  const books = (x: number, y: number, w: number, seed: number) => {
+    rect(x, y, w, 7, 5);
+    for (let i = 0; i + 1 < w; i += 3) rect(x + i, y + 1 + ((i + seed) % 4 === 0 ? 1 : 0), 2, 6 - ((i + seed) % 4 === 0 ? 1 : 0), [8, 10, 12, 6, 9, 11][(i / 3 + seed) % 6]!);
+  };
+  const shelf = (x: number, y: number, w: number, h: number, front: number) => {
+    crate(x, y, w, h, front, 2, 4);
+    rect(x + 1, y + 1, 2, h - 2, 3);
+    rect(x + w - 3, y + 1, 2, h - 2, 3);
+    books(x + 3, y + h - front + 2, w - 6, x);
+    books(x + 3, y + h - front + 11, w - 6, x + 1);
+  };
+  // encostados à parede: tudo o que passa por cima dela é altura
+  crate(1, 12, 15, 34, 20, 3, 5);
+  for (let i = 0; i < 4; i++) rect(4 + i * 3, 30, 2, 2, [8, 12, 6, 10][i]!), rect(4, 36 + i * 2, 9 - i, 1, 11);
+  crate(17, 22, 14, 24, 13, 2, 4);
+  rect(20, 36, 8, 4, 7);
+  rect(20, 42, 2, 2, 8), rect(24, 42, 2, 2, 12);
+  crate(32, 28, 46, 18, 8, 12, 13);
+  crate(36, 13, 17, 24, 20, 3, 4);
+  rect(39, 20, 11, 9, 1), rect(40, 21, 9, 7, 10), rect(41, 22, 3, 2, 11);
+  on = g;
+  shelf(176, 7, 32, 39, 25);
+  shelf(208, 7, 31, 39, 25);
+  on = o;
+  solid(11, 2, 4, 1, MB.SHELF);
+  // quadro e janela, pintados na própria parede
+  rect(104, 10, 18, 14, 1), rect(105, 11, 16, 12, 2), rect(108, 14, 10, 1, 4), rect(108, 17, 8, 1, 4), rect(108, 20, 10, 1, 4);
+  rect(136, 9, 20, 15, 1), rect(137, 10, 18, 13, 11), rect(146, 10, 1, 13, 1), rect(139, 12, 4, 3, 2);
+  // mesa baixa com pernas; em cima há três coisas que são personagens do jogo
+  rect(145, 70, 46, 21, 1), rect(146, 71, 44, 19, 2), rect(148, 73, 40, 12, 6), rect(148, 73, 40, 1, 7);
+  rect(146, 89, 44, 1, 4), rect(147, 91, 4, 3, 1), rect(185, 91, 4, 3, 1);
+  solid(9, 5, 3, 1);
+  // máquina redonda
+  for (let j = 0; j < 30; j++) for (let i = 0; i < 46; i++) {
+    const at = (cy: number, rx: number, ry: number) => Math.hypot((i - 22.5) / rx, (j - cy) / ry);
+    const c = at(9, 11, 5) < 1 ? (i < 20 && j < 8 ? 9 : 8) : at(10, 15, 7) < 1 ? 2 : at(11, 19, 9) < 1 ? 11 : at(12, 23, 12) < 1 ? (at(12, 21.5, 10.8) < 1 ? 3 : 1) : 0;
+    const low = at(20, 23, 10) < 1 && j > 12 ? (at(20, 21.5, 8.8) < 1 ? (j > 22 && i > 16 && i < 30 ? 5 : 4) : 1) : 0;
+    if (c || low) o.set(17 + i, 65 + j, B, c || low);
+  }
+  solid(1, 4, 3, 2);
+  // caixote
+  crate(0, 58, 16, 21, 13, 11, 10);
+  rect(2, 60, 12, 2, 2), rect(2, 69, 12, 3, 8), rect(2, 73, 12, 1, 12);
+  solid(0, 4);
+  // estantes a meio da sala, com uma ponta de cada lado do corredor
+  for (const x of [0, 160]) {
+    shelf(x, 113, 32, 30, 19);
+    shelf(x + 32, 113, 32, 30, 19);
+    shelf(x + 64, 113, 16, 30, 19);
+    solid(x / 16, 8, 5, 1, MB.SHELF);
+  }
+  // balcão em L
+  rect(160, 154, 48, 22, 1), rect(160, 154, 16, 38, 1);
+  rect(161, 155, 46, 10, 12), rect(161, 155, 14, 26, 12);
+  rect(176, 166, 31, 9, 13), rect(161, 182, 14, 9, 13);
+  solid(10, 10, 3, 1, MB.COUNTER);
+  solid(10, 11, 1, 1, MB.COUNTER);
+  // televisão
+  crate(48, 152, 16, 22, 17, 4, 5);
+  rect(50, 159, 9, 9, 1), rect(51, 160, 7, 7, 11), rect(60, 160, 2, 2, 8), rect(60, 164, 2, 2, 12), rect(51, 171, 10, 1, 4);
+  solid(3, 10, 1, 1, MB.SCREEN);
+  // cama
+  crate(80, 158, 16, 32, 8, 10, 13);
+  rect(82, 160, 12, 8, 2), rect(81, 170, 14, 2, 11);
+  solid(5, 10, 1, 2);
+  // caixote do lixo
+  for (let j = 0; j < 14; j++) for (let i = 0; i < 12; i++) {
+    const rim = Math.hypot((i - 5.5) / 6, (j - 3) / 3) < 1;
+    if (rim || (j > 2 && i > Math.floor(j / 7) && i < 11 - Math.floor(j / 7))) o.set(8 * 16 + 2 + i, 2 * 16 + 1 + j, B, rim ? (Math.hypot((i - 5.5) / 4.5, (j - 3) / 1.8) < 1 ? 1 : 4) : i < 4 ? 3 : 5);
+  }
+  solid(8, 2, 1, 1, MB.BIN);
+  // plantas: a copa passa por cima da célula a norte do vaso
+  for (const x of [0, 224]) {
+    for (let j = 0; j < 30; j++) for (let i = 0; i < 16; i++) {
+      const leaf = [[8, 6, 5], [4, 11, 4.5], [12, 11, 4.5], [8, 15, 6]].some(([cx, cy, r]) => Math.hypot(i - cx! + 0.5, (j - cy!) * 0.9) < r!);
+      if (leaf && (i * 3 + j * 5) % 17 !== 0) o.set(x + i, 178 + j, B, (i + j * 2) % 7 < 2 ? 7 : (i * 2 + j) % 5 < 2 ? 15 : 14);
+      else if (j > 18 && i > 3 && i < 12) o.set(x + i, 178 + j, B, i === 4 || i === 11 || j === 29 ? 1 : j < 22 ? 9 : 8);
+    }
+    solid(x / 16, 12);
+  }
+  for (let x = 0; x < LAB_W; x++) if (x !== 7) solid(x, 13);
+  cells[13 * LAB_W + 7]!.behavior = MB.EXIT;
+  for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) g.set(7 * 16 + i, 13 * 16 + j, B, j > 12 ? 1 : 9);
+  // o que está desenhado sobre chão livre passa por cima de quem anda
+  cells.forEach((c, n) => {
+    const x = (n % LAB_W) * 16, y = Math.floor(n / LAB_W) * 16;
+    for (let j = 0; j < 16 && !c.over; j++) for (let i = 0; i < 16; i++) if (o.get(x + i, y + j)) { c.over = !c.solid; break; }
+  });
+}
+
 // ---------------------------------------------------------------- metatiles
 
 class Tileset {
@@ -466,6 +584,7 @@ primary.add(new Uint8Array(64));
 const secondaryTown = new Tileset(PRIMARY, PRIMARY);
 const secondaryRoute = new Tileset(PRIMARY, PRIMARY);
 const secondaryRoom = new Tileset(PRIMARY, PRIMARY);
+const secondaryLab = new Tileset(PRIMARY, PRIMARY);
 
 /** Entrada de tilemap do quadrante (qx, qy) de uma célula. */
 function entryOf(c: Canvas, x0: number, y0: number, secondary: Tileset): { entry: number; second: boolean } {
@@ -514,6 +633,7 @@ function slice(map: MapDef, secondary: Tileset): number[] {
 const gridTown = slice(town, secondaryTown);
 const gridRoute = slice(route, secondaryRoute);
 const gridRoom = slice(room, secondaryRoom);
+const gridLab = slice(lab, secondaryLab);
 // moldura do mapa: um bloco de 2x2 com a árvore do interior da floresta
 const borderTown = [gridTown[2 * W + 0]!, gridTown[2 * W + 1]!, gridTown[3 * W + 0]!, gridTown[3 * W + 1]!];
 // fora da sala não há nada: um metatile vazio, sólido
@@ -551,11 +671,16 @@ const OBJ_CHEST = cut(16, 16, (x, y) => {
   if (x < 2 || x > 13 || y < 4 || y > 14) return 0;
   return x === 2 || x === 13 || y === 4 || y === 14 || y === 9 ? 1 : (x === 7 || x === 8) && y > 7 && y < 12 ? 3 : y < 9 ? 4 : 2;
 });
+const OBJ_BALL = cut(16, 16, (x, y) => {
+  const d = Math.hypot(x - 7.5, y - 8.5);
+  return d > 5 ? 0 : d > 4 ? 1 : y < 9 ? (x < 7 && y < 7 ? 3 : 2) : 5;
+});
 const OBJ_PALS = [
   ['#000000', '#241c22', '#d94b3e', '#f3c7a0', '#3f6fc0', '#3a4258', '#f2ebda'],
   ['#000000', '#241c22', '#7a4a9c', '#f3c7a0', '#e8e2f1', '#6a8a4a', '#8b5b35'],
   ['#000000', '#241c22', '#a9a9b5', '#e9b890', '#5a8f5f', '#6a4b38', '#2b2633'],
   ['#000000', '#3a2412', '#a8763e', '#f8d34c', '#c98f4e'],
+  ['#000000', '#241c22', '#7a4a9c', '#c9a6e8', '#ffffff', '#f2c84a'],
 ];
 
 // ------------------------------------------------------------------- letras
@@ -607,7 +732,7 @@ const words = (b: number[]) => Array.from({ length: b.length / 4 }, (_, i) => (b
 const pal16 = (p: string[] | undefined) => Array.from({ length: 16 }, (_, i) => (p?.[i] ? rgb15(p[i]!) : 0));
 const pals = Array.from({ length: 16 }, (_, i) => pal16(PALS[i])).flat();
 
-const sets: [string, Tileset, boolean][] = [['Primary', primary, true], ['Town', secondaryTown, false], ['Route', secondaryRoute, true], ['Room', secondaryRoom, false]];
+const sets: [string, Tileset, boolean][] = [['Primary', primary, true], ['Town', secondaryTown, false], ['Route', secondaryRoute, true], ['Room', secondaryRoom, false], ['Lab', secondaryLab, false]];
 for (const [name, set, compressed] of sets) {
   if (set.metatiles.length === 0) { set.metatiles.push(new Array(8).fill(0)); set.attributes.push(0); }
   if (set.tiles.length === 0) set.tiles.push(new Uint8Array(64));
@@ -621,7 +746,7 @@ for (const [name, set, compressed] of sets) {
   c += `const u32 TileBytes${name} = ${raw.length};\n`;
 }
 c = c.replace('#include "vila.h"\n', `#include "vila.h"\nconst u16 Palettes[] = {${pals.join(',')}};\n`);
-for (const [name, grid, map, border, set] of [['Town', gridTown, town, borderTown, 'Town'], ['Route', gridRoute, route, borderRoute, 'Route'], ['Room', gridRoom, room, borderRoom, 'Room']] as const) {
+for (const [name, grid, map, border, set] of [['Town', gridTown, town, borderTown, 'Town'], ['Route', gridRoute, route, borderRoute, 'Route'], ['Room', gridRoom, room, borderRoom, 'Room'], ['Lab', gridLab, lab, borderRoom, 'Lab']] as const) {
   arr('u16', `Grid${name}`, grid);
   arr('u16', `Border${name}`, [...border]);
   c += `const struct MapLayout Layout${name} = {${map.w}, ${map.h}, Border${name}, Grid${name}, &TilesetPrimary, &Tileset${set}, 2, 2};\n`;
@@ -638,11 +763,13 @@ const LINES: Record<string, string[]> = {
   Elder: ['AS ÁRVORES DAQUI SÃO', 'CUBOS. REPARA BEM.'],
   Chest: ['ESTÁ FECHADA.', ''],
   Room: ['TANTOS LIVROS!', ''],
+  Lab: ['CADA MÓVEL TEM FRENTE,', 'TAMPO E LADOS.'],
+  Ball: ['ESTÁ POUSADA NA MESA.', ''],
   Help: ['RELEVO VILA', '', 'SETAS: ANDAR', 'B: CORRER', 'A: FALAR E LER', 'SELECT: ESTA AJUDA', '', 'A ESTRADA FICA A NORTE.', 'NAS CASAS ENTRA-SE', 'PELA PORTA.', '', ''],
 };
 for (const [name, lines] of Object.entries(LINES)) arr('u8', `Text${name}`, lines.flatMap((l) => [...text(l.padEnd(26, ' ').slice(0, 26))]));
 writeFileSync(join(out, 'assets.c'), c);
-writeFileSync(join(out, 'assets.h'), `/* Gerado por homebrew/vila/gen.ts */\n#define NUM_PRIMARY ${PRIMARY}\n#define NUM_PRIMARY_PALS ${NUM_PRIMARY_PALS}\n#define MB_WATER ${MB.WATER}\n#define GLYPH_SPACE ${GLYPH.get(' ')}\n#define TILE_FRAME ${FRAME_TILE}\n#define OBJ_CHEST ${OBJ_CHEST}\n`);
+writeFileSync(join(out, 'assets.h'), `/* Gerado por homebrew/vila/gen.ts */\n#define NUM_PRIMARY ${PRIMARY}\n#define NUM_PRIMARY_PALS ${NUM_PRIMARY_PALS}\n#define MB_WATER ${MB.WATER}\n#define GLYPH_SPACE ${GLYPH.get(' ')}\n#define TILE_FRAME ${FRAME_TILE}\n#define OBJ_CHEST ${OBJ_CHEST}\n#define OBJ_BALL ${OBJ_BALL}\n`);
 
 // imagem de conferência (não vai para o repositório)
 function png(path: string, map: MapDef): void {
@@ -658,5 +785,5 @@ function png(path: string, map: MapDef): void {
   const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2;
   writeFileSync(path, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
 }
-for (const m of [town, route, room]) png(join(out, `preview-${m.name}.png`), m);
+for (const m of [town, route, room, lab]) png(join(out, `preview-${m.name}.png`), m);
 console.log(sets.map(([n, s]) => `${n}: ${s.tiles.length} tiles, ${s.metatiles.length} metatiles`).join('; '));

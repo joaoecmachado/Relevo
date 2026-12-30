@@ -2,11 +2,13 @@
 import * as THREE from 'three';
 import { CELL } from './art';
 import type { PairAtlas } from './atlas';
+import { furnitureModel, topAt } from './furniture';
+import type { FurnitureModel } from './furniture';
 import { buildStamp, buildTerrain, WATER_DROP } from './geometry';
 import type { MeshData } from './geometry';
 import type { MapInfo } from './maps';
 import type { PaddedRegion } from './region';
-import { analyze, SUB, WATER } from './shapes';
+import { analyze, StampImage, SUB, WATER } from './shapes';
 import type { Placement, Shapes, Stamp } from './shapes';
 import { WATER_FRAGMENT, WORLD_DEPTH_FRAGMENT, WORLD_FRAGMENT, WORLD_VERTEX } from './shaders';
 
@@ -47,6 +49,13 @@ export class Pair {
     let g = this.stamps.get(key);
     if (!g) this.stamps.set(key, (g = toGeometry(buildStamp(stamp, this.atlas.art, this.atlas.romPalette))));
     return g;
+  }
+
+  private readonly models = new Map<Stamp, FurnitureModel>();
+  modelOf(stamp: Stamp): FurnitureModel {
+    let m = this.models.get(stamp);
+    if (!m) this.models.set(stamp, (m = furnitureModel(new StampImage(stamp, this.atlas.art), this.atlas.art, this.atlas.romPalette)));
+    return m;
   }
 
   dispose(): void {
@@ -281,6 +290,33 @@ export class BuiltMap {
       n += count;
     }
     if (n) out.setRGB(r / n, g / n, b / n);
+  }
+
+  private furniture: Map<number, Placement> | null = null;
+
+  /**
+   * O tampo do móvel que está desenhado num ponto do mapa: a que altura, e
+   * entre que linhas do chão. Serve para pousar nele o que o jogo lá pôs.
+   */
+  tableAt(px: number, pz: number): { height: number; back: number; front: number } | null {
+    const { region, shapes } = this;
+    if (!this.furniture) {
+      this.furniture = new Map();
+      for (const p of shapes.placements) {
+        if (p.stamp.kind !== 'furniture') continue;
+        for (let y = 0; y < p.stamp.h; y++) {
+          for (let x = 0; x < p.stamp.w; x++) if (p.stamp.ids[y * p.stamp.w + x]! >= 0) this.furniture.set((p.y - p.stamp.h + 1 + y) * region.w + p.x + x, p);
+        }
+      }
+    }
+    const cx = Math.floor(px / CELL) - region.x0;
+    const cy = Math.floor(pz / CELL) - region.y0;
+    const p = cx >= 0 && cx < region.w ? this.furniture.get(cy * region.w + cx) : undefined;
+    if (!p) return null;
+    const x0 = (p.x + region.x0) * CELL;
+    const y0 = (p.y + region.y0 + 1 - p.stamp.h) * CELL;
+    const top = topAt(this.pair.modelOf(p.stamp), px - x0, pz - y0);
+    return top && { height: top.height, back: top.back + y0, front: top.foot + y0 };
   }
 
   /** Altura do terreno (ou da água) num ponto do mapa, em píxeis; null fora dele. */
