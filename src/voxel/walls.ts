@@ -84,8 +84,11 @@ function furnish(walls: Walls, room: WallColumn[], w: number, id: Int16Array, ar
   const behavior = (c: WallColumn) => art.table.behavior[at(c, c.to - 1)]!;
   // portas, escadas e setas de saída fazem parte da parede
   const passage = (c: WallColumn) => behavior(c) >= 0x60 && behavior(c) <= 0x6f;
+  // o que se repete por mais de metade da parede é papel, mesmo que um móvel também o tenha por trás
+  const spread = new Map<number, number>();
+  for (const c of room) for (const t of new Set(art.allTiles(at(c, c.to - 1)))) spread.set(t, (spread.get(t) ?? 0) + 1);
   /** O pé da parede tem o mesmo desenho que um móvel solto na sala? */
-  const shared = (c: WallColumn) => art.allTiles(at(c, c.to - 1)).filter((t) => loose.has(t)).length >= 2;
+  const shared = (c: WallColumn) => new Set(art.allTiles(at(c, c.to - 1)).filter((t) => loose.has(t) && spread.get(t)! <= room.length / 2)).size >= 2;
   const front = (c: WallColumn) => formOf(family, behavior(c)) === 'front' || shared(c);
   const reach = room.filter((c) => c.to === foot);
   // o rodapé acaba antes do que está à frente dele: a parede lisa é a que deixa ver mais chão

@@ -102,7 +102,7 @@ export interface Issue {
   weight: number;
 }
 
-const WEIGHT: Record<Fault, number> = { error: 100, 'wall-gap': 12, 'in-the-way': 10, tower: 9, mismatch: 7, flat: 3, guess: 1 };
+const WEIGHT: Record<Fault, number> = { error: 100, lump: 14, 'wall-gap': 12, 'in-the-way': 10, tower: 9, mismatch: 7, flat: 3, guess: 1 };
 
 export function rankIssues(maps: MapReport[], primaryMetatiles: number): Issue[] {
   const issues = new Map<string, Issue>();

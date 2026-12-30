@@ -43,7 +43,7 @@ import { listMaps, survey } from './voxel/survey';
 import type { SurveyResult } from './voxel/survey';
 import { VoxelView } from './voxel/view';
 
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.7.0';
 const AUTOSAVE_MS = 15_000;
 const DEMO_URL = './demo/relevo-vila.gba';
 

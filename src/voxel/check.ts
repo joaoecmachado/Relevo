@@ -21,6 +21,8 @@ export type Fault =
   | 'error'
   /** Falta um bocado da parede do fundo. */
   | 'wall-gap'
+  /** Dentro de casa, móveis que se fundiram num bloco de terreno. */
+  | 'lump'
   /** Um objeto sólido em cima de chão por onde se anda. */
   | 'in-the-way'
   /** Visto a 45 graus não é o que o jogo desenha. */
@@ -153,6 +155,8 @@ export interface Outcome {
   heights: Record<string, number>;
   inset: number;
   strips: number[][];
+  /** Metatiles que ficaram como terreno (até 60). */
+  terrain: number[];
 }
 
 export interface Inspection {
@@ -278,16 +282,25 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
       if (inside(x, top) && !free(i) && !art.isVoid(id(i)) && shapes.kind[i] !== MASS) findings.push({ fault: 'wall-gap', x: x + x0, y: top + y0, size: 1, ids: [id(i)] });
     }
   }
-  const outcome: Outcome = { wall: 0, furnished: 0, object: 0, mass: 0, water: 0, bare: 0, heights: {}, inset: shapes.inset, strips: shapes.strips };
+  const outcome: Outcome = { wall: 0, furnished: 0, object: 0, mass: 0, water: 0, bare: 0, heights: {}, inset: shapes.inset, strips: shapes.strips, terrain: [] };
+  const terrain = new Set<number>();
   for (let i = 0; i < w * h; i++) {
     if (free(i) || !own[i] || !inside(i % w, Math.floor(i / w)) || art.isVoid(id(i))) continue;
     if (shapes.paper.has(i)) outcome.furnished++;
     else if (shapes.wall[i]) outcome.wall++;
-    else if (shapes.kind[i] === MASS) outcome.mass++;
+    else if (shapes.kind[i] === MASS) {
+      outcome.mass++;
+      terrain.add(id(i));
+    }
     else if (shapes.kind[i] === WATER) outcome.water++;
     else if (shapes.kind[i] === OBJECT) outcome.object++;
     else outcome.bare++;
   }
+  if (indoor && outcome.mass) {
+    const i = shapes.kind.findIndex((k, j) => k === MASS && own[j] === 1 && inside(j % w, Math.floor(j / w)));
+    if (i >= 0) findings.push({ fault: 'lump', x: (i % w) + x0, y: Math.floor(i / w) + y0, size: outcome.mass, ids: [...terrain].sort((a, b) => a - b).slice(0, 12) });
+  }
+  outcome.terrain = [...terrain].sort((a, b) => a - b).slice(0, 60);
   for (const c of shapes.walls) outcome.heights[c.to - c.from] = (outcome.heights[c.to - c.from] ?? 0) + 1;
   return { outcome, shapes: shapeNotes, findings, pieces, triangles };
 }

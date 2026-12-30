@@ -107,7 +107,7 @@ export function analyze(region: Region, art: MetatileArt): Shapes {
   const { w, h, cells, unknown, indoor } = region;
   const n = w * h;
   const family = art.table.game.family;
-  if (!indoor) closeWoods(region, art, (m) => ['door', 'water', 'grass', 'ledge'].includes(surfaceOf(family, art.table.behavior[m]!)));
+  const trunks = indoor ? new Uint8Array(1024) : closeWoods(region, art, (m) => ['door', 'water', 'grass', 'ledge'].includes(surfaceOf(family, art.table.behavior[m]!)));
   const id = new Int16Array(n);
   const solid = new Uint8Array(n);
   const surface: Surface[] = new Array(n);
@@ -118,9 +118,9 @@ export function analyze(region: Region, art: MetatileArt): Shapes {
     solid[i] = id[i]! >= 0 && ((cells[i]! & 0xc00) !== 0 || surface[i] === 'door') ? 1 : 0;
   }
   // o chão conhece-se primeiro: é o que está por baixo de quem anda
-  for (let i = 0; i < n; i++) if (id[i]! >= 0 && !solid[i] && surface[i] !== 'water') art.addGround(id[i]!);
+  for (let i = 0; i < n; i++) if (id[i]! >= 0 && !solid[i] && surface[i] !== 'water' && !trunks[id[i]!]) art.addGround(id[i]!);
 
-  art.learnColors(id.filter((m, i) => m >= 0 && !solid[i] && surface[i] === 'ground'));
+  art.learnColors(id.filter((m, i) => m >= 0 && !solid[i] && surface[i] === 'ground' && !trunks[m]), id);
   // tiles que só aparecem em água: uma célula sólida que os use é a margem de um lago, não um muro
   const waterTiles = new Set<number>();
   for (let i = 0; i < n; i++) if (surface[i] === 'water' && id[i]! >= 0) for (const t of art.tilesOf(id[i]!)) if (!art.groundTiles.has(t)) waterTiles.add(t);
@@ -134,7 +134,8 @@ export function analyze(region: Region, art: MetatileArt): Shapes {
   const tall = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     const m = id[i]!;
-    if (m < 0) continue;
+    // o preto à volta das salas não é um objeto: colava-se a tudo o que lhe toca
+    if (m < 0 || art.isVoid(m)) continue;
     const s = surface[i]!;
     if (s === 'water') kind[i] = WATER;
     else if (s === 'ledge') kind[i] = LEDGE;
@@ -148,11 +149,23 @@ export function analyze(region: Region, art: MetatileArt): Shapes {
   }
 
   // daqui em diante, duas variantes da mesma árvore são a mesma árvore
-  const houses = indoor ? null : houseIds(region, id, (i) => surface[i] === 'door');
+  // uma porta de gruta não faz da montanha uma casa
+  const houses = indoor ? null : houseIds(region, id, (i) => surface[i] === 'door' && !(family === 'F' && art.table.behavior[id[i]!] === CAVE_DOOR));
   const twins = houses && canonical(id.filter((_, i) => object[i]! > 0), art, (m) => !houses[m] && surfaceOf(family, art.table.behavior[m]!) === 'ground');
   const look = twins ? id.map((m) => (m < 0 ? m : twins[m]!)) : id;
-  const rock = indoor ? null : findRock(region, art, look, solid);
-  const placements = new Placer(region, art, look, id, solid, surface, object, wall, kind, tall, read, rock).run();
+  // água e margens também são sólidas e também enchem blocos: não são rocha
+  const firm = object.map((o) => (o === 1 ? 1 : 0));
+  const rock = houses && findRock(region, art, look, id, firm, houses);
+  // a rocha é terreno: sai de cena antes de se separarem os objetos
+  if (rock) {
+    for (let i = 0; i < n; i++) {
+      if (!rock[i]) continue;
+      kind[i] = MASS;
+      tall[i] = 1;
+      object[i] = 0;
+    }
+  }
+  const placements = new Placer(region, art, look, id, solid, surface, object, wall, kind, tall, read, rock, houses).run();
   for (let i = 0; i < n; i++) if (wall[i]) tall[i] = 1;
 
   const floor = new Int16Array(n).fill(-1);
@@ -188,6 +201,8 @@ interface Known {
 
 /** Filas a partir das quais uma coluna estreita já não é um objeto só. */
 const TOWER = 5;
+/** Entrada de gruta na família F; nas outras o mesmo número é uma porta de casa. */
+const CAVE_DOOR = 0x60;
 /** Maior do que isto não é uma casa: é uma casa pegada a outra coisa. */
 const MAX_HOUSE_W = 16;
 const MAX_HOUSE_H = 9;
@@ -197,6 +212,7 @@ class Placer {
   /** Filas já vistas em objetos completos: servem os que a margem corta. */
   private readonly known = new Map<string, Known>();
   private readonly deferred: { group: Group; rows: Int16Array[] }[] = [];
+  private readonly mixed: Group[] = [];
 
   constructor(
     private readonly region: Region,
@@ -213,6 +229,7 @@ class Placer {
     private readonly tall: Uint8Array,
     private readonly backdrop: Walls | null,
     private readonly rock: Uint8Array | null,
+    private readonly houses: Uint8Array | null,
   ) {}
 
   run(): Placement[] {
@@ -223,6 +240,8 @@ class Placer {
     for (const group of groups) if (small(group)) this.place(group);
     // as que ficaram para o fim: cortadas, ou sem se lhes ver a copa
     for (const { group, rows } of this.deferred) this.placeCut(group, rows);
+    // e as misturas: agora que se sabe como são as árvores deste mapa, tiram-se de lá
+    for (const group of this.mixed) for (const part of this.pullTrees(group)) this.place(part, true);
     return this.out;
   }
   private components(): Group[] {
@@ -314,20 +333,20 @@ class Placer {
 
   // ---- que objeto é cada grupo
 
-  private place(group: Group): void {
+  private place(group: Group, last = false): void {
     if (!group.cells.some((i) => this.solid[i])) return; // só passa por cima: fica pintado no chão
     if (group.cells.every((i) => this.wall[i] && !this.backdrop?.furnished[i])) return; // janelas e quadros ficam na parede
     const door = group.cells.some((i) => this.surface[i] === 'door');
     const gw = group.x1 - group.x0 + 1;
     const gh = group.y1 - group.y0 + 1;
     const loose = group.cells.length < gw * gh * 0.78;
-    // a rocha sai primeiro: uma casa ou uma gruta pegada a uma montanha não a leva atrás
-    if (this.rock && (!door || loose || gw > MAX_HOUSE_W || gh > MAX_HOUSE_H)) {
-      const rest = this.peel(group);
-      if (rest) {
-        for (const part of rest) this.place(part);
-        return;
-      }
+    if (!last && !this.region.indoor && gh >= 3 && (door ? loose || gh > 7 : gw >= 3)) {
+      this.mixed.push(group);
+      return;
+    }
+    if (!door && this.isTerrain(group)) {
+      this.massOf(group);
+      return;
     }
     if (door && gw * gh <= 4 && this.besideMass(group)) {
       this.massOf(group); // a boca de uma gruta é da montanha
@@ -336,14 +355,18 @@ class Placer {
     if (door && gw * gh > 6 && (loose || gw > MAX_HOUSE_W || gh > MAX_HOUSE_H)) {
       const parts = this.carve(group);
       if (parts) {
-        for (const part of parts) this.place(part);
+        for (const part of parts) this.place(part, last);
+        return;
+      }
+      if (loose && (gw > MAX_HOUSE_W || gh > MAX_HOUSE_H)) {
+        this.massOf(group); // uma porta numa encosta, sem casa nenhuma à volta
         return;
       }
     }
     if (!door && gw >= 4) {
       const parts = this.splitColumns(group, gw);
       if (parts) {
-        for (const part of parts) this.place(part);
+        for (const part of parts) this.place(part, last);
         return;
       }
     }
@@ -371,13 +394,55 @@ class Placer {
     this.placeOne(group, rows, gw, gh, door);
   }
 
-  /** Separa a rocha do resto do grupo. Null se não houver, ou se for só rocha já tratada. */
-  private peel(group: Group): Group[] | null {
-    const isRock = (i: number) => this.rock![i] === 1;
-    const rock = group.cells.filter(isRock);
-    if (rock.length < 4) return null;
-    this.massOf({ ...group, cells: rock });
-    return this.regroup(group.cells.filter((i) => !isRock(i)));
+  /**
+   * Terreno que não se reconheceu pelas peças: está quase todo pegado a rocha, ou
+   * separa duas alturas. Uma árvore não enche as células, e uma casa tem porta.
+   */
+  private isTerrain(group: Group): boolean {
+    if (!this.rock) return false;
+    const { w, h, cells, unknown } = this.region;
+    const solids = group.cells.filter((i) => this.solid[i]);
+    if (!solids.length || solids.some((i) => this.houses![this.own[i]!])) return false;
+    if (solids.reduce((n, i) => n + count(this.art.mask(this.id[i]!)), 0) < solids.length * CELL * CELL * 0.86) return false;
+    if (solids.filter((i) => [i - 1, i + 1, i - w, i + w].some((j) => this.rock![j] === 1)).length >= solids.length * 0.5) return true;
+    const level = (i: number) => {
+      const e = i >= 0 && i < w * h && !unknown[i] && !this.solid[i] ? cells[i]! >> 12 : 0;
+      return e >= 3 && e < 15 ? e : 0;
+    };
+    let apart = 0;
+    const columns = new Map<number, [number, number]>();
+    for (const i of solids) {
+      const y = Math.floor(i / w);
+      const c = columns.get(i % w);
+      if (!c) columns.set(i % w, [y, y]);
+      else c[1] = y;
+    }
+    for (const [x, [y0, y1]] of columns) {
+      const above = level((y0 - 1) * w + x);
+      const below = level((y1 + 1) * w + x);
+      if (above && below && above !== below) apart++;
+    }
+    return apart >= 2 && apart >= columns.size * 0.5;
+  }
+  /** Tira de um grupo as árvores já conhecidas de outros sítios do mapa; devolve o que sobra, separado. */
+  private pullTrees(group: Group): Group[] {
+    const { w } = this.region;
+    const member = new Set(group.cells);
+    const used = new Set<number>();
+    const placed = new Map<number, Stamp>();
+    for (const i of [...group.cells].reverse()) {
+      const j = i + 1;
+      if (i % w === w - 1 || used.has(i) || used.has(j) || !member.has(j)) continue;
+      const known = this.known.get(`${this.id[i]},${this.id[j]}`);
+      if (!known || known.stamp.kind !== 'round' || known.stamp.w !== 2 || known.stamp.h < 3) continue;
+      placed.set(i + known.phase * w, known.stamp);
+      used.add(i);
+      used.add(j);
+    }
+    if (!placed.size) return [group];
+    for (const [at, stamp] of placed) if (at < this.id.length) this.out.push({ stamp, x: at % w, y: Math.floor(at / w) });
+    this.mark([...used]);
+    return this.regroup(group.cells.filter((i) => !used.has(i)));
   }
   private besideMass(group: Group): boolean {
     const { w, h } = this.region;
@@ -475,7 +540,8 @@ class Placer {
     if (stamp.kind !== 'round') stamp = make(this.rowsOf(group, gw, gh, this.own));
     const image = new StampImage(stamp, this.art);
     // um risco ou meia dúzia de píxeis soltos são a ponta de outro desenho: ficam pintados
-    if (!door && (image.right - image.left < 3 || image.bottom - image.top < 3 || image.drawn < 24)) return;
+    const faint = this.region.indoor && gw * gh === 1 && image.drawn < 60 && stamp.kind === 'furniture';
+    if (!door && (faint || image.right - image.left < 3 || image.bottom - image.top < 3 || image.drawn < 24)) return;
     // fica conhecido, para o reconhecer onde a margem o corta
     if (gw <= 3 && !door) rows.forEach((row, i) => i >= gh - solidRows && this.known.set(row.join(), { stamp, phase: gh - 1 - i, period: solidRows }));
     this.emit(stamp, group.x0, group.y1, group.cells);
@@ -596,11 +662,12 @@ class Placer {
       opaque += count(this.art.mask(this.id[i]!));
     }
     const fill = opaque / (solids * CELL * CELL);
+    // numa gruta, o que ocupa várias células seguidas é parede ou patamar
+    if (this.region.underground && solids >= 3 && fill >= 0.55) return true;
     if (fill < 0.86) return area > 60 && solids > 24; // floresta que não se conseguiu separar
     const { w, h, indoor } = this.region;
     const touches = group.x0 === 0 || group.y0 === 0 || group.x1 === w - 1 || group.y1 === h - 1;
     if (indoor) return solids > 40;
-    if (this.region.underground && gw >= 2 && gh >= 2 && solids >= 4) return true;
     if (area > 300 || (touches && solids > 6)) return true;
     const filled = solids / area;
     if (filled < 0.62 && solids > 4) return true;
@@ -618,6 +685,18 @@ class Placer {
     if (gw === 1 && gh >= 2 && this.isRail(rows)) {
       // cerca vista de topo: um murete comprido, e não uma torre
       this.emit(this.stampOf(this.rowsOf(group, gw, gh, this.own), gw, gh, false, 0, 'furniture'), group.x0, group.y1, group.cells);
+      return true;
+    }
+    if (gw === 1 && gh >= 2 && !this.region.indoor && keys.every((k) => k === keys[0])) {
+      // a mesma peça repetida para norte: pedras umas atrás das outras se cada uma se
+      // fecha em si, uma linha contínua (corda, muro) se não
+      const mask = this.art.mask(rows[0]![0]!);
+      const width = (y: number) => count(mask.subarray(y * CELL, y * CELL + CELL));
+      const widest = Math.max(...Array.from({ length: CELL }, (_, y) => width(y)));
+      if (Math.max(width(0), width(CELL - 1)) <= widest * 0.75) {
+        const single = this.stampOf([rows[0]!], 1, 1, false);
+        for (const i of group.cells) if (this.solid[i]) this.emit(single, group.x0, Math.floor(i / this.region.w), [i]);
+      } else this.emit(this.stampOf(this.rowsOf(group, gw, gh, this.own), gw, gh, false, 0, 'furniture'), group.x0, group.y1, group.cells);
       return true;
     }
     if (gh < 4) return false;

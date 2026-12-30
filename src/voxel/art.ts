@@ -61,9 +61,15 @@ export class MetatileArt {
       if (!except?.has(t)) this.groundTiles.add(t);
     }
   }
-  /** Os tiles das duas camadas, sem os vazios. */
+  private readonly empties = new Map<number, boolean>();
+  private isEmpty(tile: number): boolean {
+    let v = this.empties.get(tile);
+    if (v === undefined) this.empties.set(tile, (v = this.romTiles.subarray(tile * 32, tile * 32 + 32).every((b) => b === 0)));
+    return v;
+  }
+  /** Os tiles das duas camadas, sem os que não têm nada (cada jogo tem o seu, nem sempre o zero). */
   allTiles(id: number): number[] {
-    return [0, 1, 2, 3, 4, 5, 6, 7].map((q) => this.table.entries[id * 8 + q]! & 0x3ff).filter((t) => t !== 0);
+    return [0, 1, 2, 3, 4, 5, 6, 7].map((q) => this.table.entries[id * 8 + q]! & 0x3ff).filter((t) => !this.isEmpty(t));
   }
   /** Os tiles da camada de baixo de um metatile. */
   tilesOf(id: number): number[] {
@@ -81,8 +87,11 @@ export class MetatileArt {
    * Escolhe as cores do chão a partir das células por onde se anda. Fica
    * decidido no primeiro mapa de cada par de tilesets.
    */
-  learnColors(walkable: Iterable<number>): void {
+  learnColors(walkable: Iterable<number>, present: Iterable<number>): void {
     if (this.colorsKnown) return;
+    // uma sombra pinta-se no chão; a cor de uma folha também aparece na camada de cima
+    const above = new Uint32Array(256);
+    for (const id of new Set(present)) if (id >= 0) for (const c of this.top(id)) if (c) above[c]!++;
     const seen = new Uint32Array(256);
     let total = 0;
     for (const id of walkable) {
@@ -103,7 +112,7 @@ export class MetatileArt {
     }
     // uma sombra pintada é a mesma cor do chão, mais escura
     for (let c = 1; c < 256; c++) {
-      if (this.groundColors[c]) continue;
+      if (this.groundColors[c] || above[c]! > 24) continue;
       const a = rgb(c);
       const la = Math.hypot(...a);
       if (la < 6) continue;

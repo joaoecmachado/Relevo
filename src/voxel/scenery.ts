@@ -17,9 +17,10 @@ const PX = CELL * CELL;
  * chega. Passam a sólidas, senão os troncos contam como chão e as árvores do
  * mapa inteiro perdem a base. Reconhecem-se coluna a coluna: por baixo da ponta
  * de uma árvore anda-se, mas ninguém anda por baixo de três filas seguidas de
- * folhas cujos metatiles noutros sítios são sólidos.
+ * folhas cujos metatiles noutros sítios são sólidos (ou duas e uma base).
+ * Devolve 1 nos metatiles que são bases de árvores: nunca contam como chão.
  */
-export function closeWoods(region: Region, art: MetatileArt, passage: (id: number) => boolean): number {
+export function closeWoods(region: Region, art: MetatileArt, passage: (id: number) => boolean): Uint8Array {
   const { w, h, cells, unknown } = region;
   const n = w * h;
   const id = (i: number) => cells[i]! & 0x3ff;
@@ -36,10 +37,8 @@ export function closeWoods(region: Region, art: MetatileArt, passage: (id: numbe
   for (let i = w; i < n; i++) if (!unknown[i] && !unknown[i - w] && art.topCount(id(i - w)) > 24) under[id(i)]!++;
   const isBase = (m: number) => under[m]! >= (open[m]! + blocked[m]!) * 0.9;
   const covered = (i: number) => free(i) && art.topCount(id(i)) > 24 && !passage(id(i));
-  let shut = 0;
   const close = (i: number) => {
     cells[i]! |= 0x400;
-    shut++;
   };
   for (let x = 0; x < w; x++) {
     for (let y = 0; y < h; y++) {
@@ -48,18 +47,19 @@ export function closeWoods(region: Region, art: MetatileArt, passage: (id: numbe
       let known = 0;
       while (y < h && covered(y * w + x)) if (blocked[id(y++ * w + x)]) known++;
       const run = y - top;
-      if (run >= 3 && known >= run * 0.5) {
+      const base = y < h && free(y * w + x) && !passage(id(y * w + x)) && isBase(id(y * w + x));
+      if (run + (base ? 1 : 0) >= 3 && known >= run * 0.5) {
         // a ponta da primeira árvore continua a passar por cima do que lá estiver
         const tip = id(top * w + x);
         for (let k = blocked[tip]! >= open[tip]! ? top : top + 1; k < y; k++) close(k * w + x);
-        if (y < h && free(y * w + x) && !passage(id(y * w + x)) && isBase(id(y * w + x))) close(y * w + x);
+        if (base) close(y * w + x);
         continue;
       }
       // uma célula solta com um desenho que é quase sempre sólido
       for (let k = top; k < y; k++) if (blocked[id(k * w + x)]! >= 4 && blocked[id(k * w + x)]! >= open[id(k * w + x)]! * 4) close(k * w + x);
     }
   }
-  return shut;
+  return Uint8Array.from({ length: 1024 }, (_, m) => (under[m]! >= 3 && blocked[m]! > 0 && isBase(m) && !passage(m) ? 1 : 0));
 }
 
 /** Metatiles que quase só aparecem à volta de portas: são de casas, seja qual for o seu recorte. */
@@ -131,12 +131,76 @@ export function canonical(ids: Iterable<number>, art: MetatileArt, usable: (id: 
 }
 
 /**
+ * Rebordos vistos pela altura: uma peça sólida com chão livre dos dois lados, um
+ * nível mais acima do que o outro, é a encosta entre eles.
+ */
+export function rims(region: Region, look: Int16Array, solid: Uint8Array): Set<number> {
+  const { w, h, cells, unknown } = region;
+  const n = w * h;
+  const level = (i: number) => (i >= 0 && i < n && !unknown[i] && !solid[i] ? cells[i]! >> 12 : 0);
+  // 0 e 15 não são alturas: são passagens entre elas
+  const apart = (a: number, b: number) => a >= 3 && b >= 3 && a < 15 && b < 15 && a !== b;
+  const votes = new Uint32Array(1024);
+  const count = new Uint32Array(1024);
+  for (let i = 0; i < n; i++) {
+    const m = look[i]!;
+    if (m < 0 || !solid[i]) continue;
+    count[m]!++;
+    const x = i % w;
+    if ((x > 0 && x < w - 1 && apart(level(i - 1), level(i + 1))) || apart(level(i - w), level(i + w))) votes[m]!++;
+  }
+  const out = new Set<number>();
+  for (let m = 0; m < 1024; m++) if (votes[m]! >= 2 && votes[m]! >= count[m]! * 0.4) out.add(m);
+  return out;
+}
+
+/** Os metatiles vêm em folhas de oito por linha: o de baixo é o seguinte mais oito. */
+const SHEET = 8;
+
+/**
+ * Rebordos de patamares. Um terreno elevado desenha-se com nove peças (cantos,
+ * lados e meio) que na folha do tileset estão num quadrado de 3x3. Quando se
+ * anda por cima dele só o rebordo é sólido, e cada lado, sozinho, parecia uma
+ * torre. Reconhece-se o quadrado: as peças estão no mapa pela ordem da folha e
+ * os lados repetem-se. As casas também se desenham assim: ficam de fora.
+ */
+export function frames(region: Region, id: Int16Array, solid: Uint8Array, houses: Uint8Array): Set<number> {
+  const { w, h } = region;
+  const n = w * h;
+  const count = new Uint32Array(1024);
+  const right = new Map<number, number>();
+  const down = new Map<number, number>();
+  const add = (m: Map<number, number>, a: number, b: number) => m.set(a * 1024 + b, (m.get(a * 1024 + b) ?? 0) + 1);
+  for (let i = 0; i < n; i++) {
+    const m = id[i]!;
+    if (m < 0 || !solid[i]) continue;
+    count[m]!++;
+    if (i % w < w - 1 && id[i + 1]! >= 0) add(right, m, id[i + 1]!);
+    if (i + w < n && id[i + w]! >= 0) add(down, m, id[i + w]!);
+  }
+  const R = (a: number, b: number) => right.get(a * 1024 + b) ?? 0;
+  const D = (a: number, b: number) => down.get(a * 1024 + b) ?? 0;
+  const out = new Set<number>();
+  for (let c = SHEET + 1; c < 1024 - SHEET - 1; c++) {
+    if (c % SHEET === 0 || c % SHEET === SHEET - 1) continue;
+    const [nw, north, ne, west, east, sw, south, se] = [c - 9, c - 8, c - 7, c - 1, c + 1, c + 7, c + 8, c + 9];
+    const ring = [nw, north, ne, west, east, sw, south, se];
+    if (ring.filter((m) => count[m]! > 0).length < 6 || ring.some((m) => houses[m])) continue;
+    // os lados seguem-se a si próprios, e os cantos ligam-se a eles
+    const repeats = [R(north, north), D(west, west), D(east, east), R(south, south)].filter((v) => v > 0).length;
+    const corners = [R(nw, north) + D(nw, west), R(north, ne) + D(ne, east), D(west, sw) + R(sw, south), D(east, se) + R(south, se)].filter((v) => v > 0).length;
+    if (repeats >= 2 && corners >= 3) for (const m of ring) if (count[m]) out.add(m);
+  }
+  return out;
+}
+
+/**
  * Metatiles de rocha: os que enchem blocos inteiros com o mesmo desenho, e os
  * que estão quase sempre pegados a esses. Uma casa tem peças que se repetem
  * numa fila, mas não em blocos, e não anda atrás das montanhas. Devolve 1 nas
  * células que são rocha.
  */
-export function findRock(region: Region, art: MetatileArt, look: Int16Array, solid: Uint8Array): Uint8Array {
+export function findRock(region: Region, art: MetatileArt, look: Int16Array, id: Int16Array, solid: Uint8Array, houses: Uint8Array): Uint8Array {
   const { w, h } = region;
   const n = w * h;
   const full = new Map<number, boolean>();
@@ -159,7 +223,9 @@ export function findRock(region: Region, art: MetatileArt, look: Int16Array, sol
     if (look[i + 1] === m && look[i + w] === m && look[i + w + 1] === m && solid[i + 1] && solid[i + w] && solid[i + w + 1]) blocks[m]!++;
   }
   const rock = new Set<number>();
-  for (let m = 0; m < 1024; m++) if (blocks[m]! >= 2 && count[m]! >= 9 && isFull(m)) rock.add(m);
+  for (let m = 0; m < 1024; m++) if (blocks[m]! >= 2 && count[m]! >= 9 && !houses[m] && isFull(m)) rock.add(m);
+  for (const m of frames(region, id, solid, houses)) rock.add(look[id.indexOf(m)]!);
+  for (const m of rims(region, look, solid)) if (!houses[m]) rock.add(m);
   if (!rock.size) return new Uint8Array(n);
   const around = (i: number) => {
     const x = i % w;
@@ -189,7 +255,7 @@ export function findRock(region: Region, art: MetatileArt, look: Int16Array, sol
     }
     let grew = false;
     for (let m = 0; m < 1024; m++) {
-      if (!beside[m] || count[m]! < 3 || beside[m]! < count[m]! * 0.6 || foreign[m]! > count[m]! * 0.5) continue;
+      if (!beside[m] || houses[m] || count[m]! < 3 || beside[m]! < count[m]! * 0.6 || foreign[m]! > count[m]! * 0.5) continue;
       let c = 0;
       for (const p of art.mask(m)) c += p;
       if (c < PX * 0.4) continue;
@@ -204,7 +270,7 @@ export function findRock(region: Region, art: MetatileArt, look: Int16Array, sol
   for (let round = 0; round < 3; round++) {
     const more: number[] = [];
     for (let i = 0; i < n; i++) {
-      if (out[i] || look[i]! < 0 || !solid[i] || !isThing(look[i]!)) continue;
+      if (out[i] || look[i]! < 0 || !solid[i] || houses[id[i]!] || !isThing(look[i]!)) continue;
       const near = around(i);
       if (near.length && near.every((j) => out[j])) more.push(i);
     }

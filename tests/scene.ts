@@ -21,11 +21,14 @@ export class Scene {
   readonly over: Uint8Array;
   readonly solid: Uint8Array;
   readonly behavior: Uint8Array;
+  /** Elevação de cada célula, como o jogo a guarda. */
+  readonly level: Uint8Array;
   constructor(readonly w: number, readonly h: number, readonly indoor = false, readonly underground = false) {
     this.ground = new Uint8Array(w * h * 256);
     this.over = new Uint8Array(w * h * 256);
     this.solid = new Uint8Array(w * h);
     this.behavior = new Uint8Array(w * h);
+    this.level = new Uint8Array(w * h).fill(3);
     this.paint(this.ground, 0, 0, w * 16, h * 16, (x, y) => (((x % 16) * 5 + (y % 16) * 3) % 23 === 0 ? 3 : ((x % 16) + (y % 16) * 7) % 29 === 0 ? 2 : 1));
   }
   paint(layer: Uint8Array, x0: number, y0: number, w: number, h: number, at: (x: number, y: number) => number): void {
@@ -70,7 +73,7 @@ export class Scene {
         entries.push(...parts);
         behaviors.push(this.behavior[i]!);
       }
-      cells[i] = id | (this.solid[i] ? 0x400 : 0) | (3 << 12);
+      cells[i] = id | (this.solid[i] ? 0x400 : 0) | (this.level[i]! << 12);
     }
     const bytes = new Uint8Array(0x8000);
     tiles.forEach((px, t) => px.forEach((c, i) => (bytes[t * 32 + (i >> 1)]! |= c << ((i & 1) * 4))));
@@ -98,7 +101,9 @@ export class Scene {
     const leaf = (i: number, j: number) => (Math.hypot((i - 15.5) / 14.5, (j - 21) / 18) < 1 ? ((i * 3 + j * 5) % 11 < 3 ? 7 : (i + j) % 5 === 0 ? 5 : 6) : 0);
     this.paint(this.ground, X + 2, Y + 38, 28, 9, (i, j) => (Math.hypot((i - 13.5) / 14, (j - 4) / 5) < 1 ? 4 : 0));
     this.paint(this.ground, X + 12, Y + 34, 8, 11, () => 8);
-    this.paint(this.over, X, Y, 32, 40, leaf);
+    // como nos jogos, as folhas de baixo estão na mesma camada da relva e da sombra
+    this.paint(this.over, X, Y, 32, 32, leaf);
+    this.paint(this.ground, X, Y + 32, 32, 8, (i, j) => leaf(i, j + 32));
     if (near.left) this.paint(this.over, X, Y + 22, 3, 12, (i, j) => (i < 3 - Math.abs(j - 6) / 3 ? 5 : 0));
     if (near.right) this.paint(this.over, X + 29, Y + 22, 3, 12, (i, j) => (i > Math.abs(j - 6) / 3 ? 5 : 0));
     this.block(x, y + 1, 2, 2, solid);
@@ -117,6 +122,25 @@ export class Scene {
       return (u * 3 + v * 5) % 13 === 0 ? 10 : 9;
     });
     this.block(x, y, w, h);
+  }
+  /** Um patamar por onde se anda: só o rebordo é sólido, e o chão de cima está um nível acima. */
+  plateau(x: number, y: number, w: number, h: number): void {
+    this.rock(x, y, w, h);
+    this.block(x + 1, y + 1, w - 2, h - 2, 0);
+    for (let j = 1; j < h - 1; j++) for (let i = 1; i < w - 1; i++) this.level[(y + j) * this.w + x + i] = 4;
+  }
+  /** Uma sala no meio do vazio: preto opaco a toda a volta, como nos jogos. */
+  room(x: number, y: number, w: number, h: number, wall = 2): void {
+    this.paint(this.ground, 0, 0, this.w * 16, this.h * 16, () => 14);
+    this.block(0, 0, this.w, this.h);
+    this.paint(this.ground, x * 16, y * 16, w * 16, h * 16, (i, j) => (i % 16 === 0 && j % 16 < 9 ? 3 : j % 8 === 7 ? 2 : 1));
+    this.block(x, y, w, h, 0);
+    this.paint(this.ground, x * 16, y * 16, w * 16, wall * 16, (_, j) => (j < 3 ? 14 : j > wall * 16 - 7 ? 8 : 15));
+    this.block(x, y, w, wall);
+  }
+  shelf(x: number, y: number, w: number, layer = this.over): void {
+    this.paint(layer, x * 16, y * 16 - 14, w * 16, 29, (i, j) => (i % 32 === 0 || i % 32 === 31 || j === 0 || j === 28 || j === 10 ? 8 : j < 10 ? 13 : (i >> 2) % 3 === 0 ? 12 : (i >> 2) % 3 === 1 ? 7 : 10));
+    this.block(x, y, w, 1);
   }
   house(x: number, y: number, w: number, h: number): void {
     this.paint(this.ground, x * 16, y * 16, w * 16, h * 16, (i, j) => {

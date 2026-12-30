@@ -163,3 +163,76 @@ describe('dentro de casa', () => {
     expect(s.shapes.inset).toBeGreaterThan(0);
   });
 });
+
+/** O segundo relatório: o que ainda falhava depois das primeiras regras. */
+describe('segunda volta', () => {
+  it('o vazio preto à volta de uma sala não se cola aos móveis', () => {
+    const scene = new Scene(17, 14, true);
+    scene.room(2, 1, 13, 12);
+    scene.shelf(2, 8, 4);
+    scene.shelf(11, 8, 4);
+    const s = scene.study();
+    expect(Array.from(s.shapes.kind).filter((k) => k === MASS)).toHaveLength(0);
+    const shelves = s.shapes.placements.filter((p) => p.y === 8);
+    expect(shelves.reduce((n, p) => n + p.stamp.w, 0)).toBe(8);
+    expect(shelves.every((p) => p.stamp.kind === 'furniture')).toBe(true);
+    expect(s.shapes.walls).toHaveLength(13);
+    expect(faults(s)).toEqual([]);
+    // e se voltasse a acontecer, a verificação dizia
+    s.shapes.kind[8 * 17 + 3] = MASS;
+    expect(faults(s)).toContain('lump 3,8');
+  });
+
+  it('um patamar por onde se anda é relevo, com o rebordo em rampa', () => {
+    for (const underground of [true, false]) {
+      const scene = new Scene(24, 18, false, underground);
+      scene.plateau(4, 4, 6, 6);
+      scene.plateau(14, 8, 4, 5);
+      const s = scene.study();
+      expect(s.shapes.placements).toEqual([]);
+      expect(s.shapes.kind[6 * 24 + 4]).toBe(MASS); // rebordo esquerdo
+      const height = (x: number, y: number) => s.shapes.heights[(y * 4 + 1) * 24 * 4 + x * 4 + 1]!;
+      expect(height(6, 6)).toBeGreaterThan(height(2, 6) + 8);
+    }
+  });
+
+  it('uma só fila de árvores com colisão zero também é mata', () => {
+    const scene = new Scene(26, 14);
+    scene.wood(2, 1, 5, 1, 0);
+    scene.wood(14, 6, 5, 2);
+    const s = scene.study();
+    expect(kinds(s)).toEqual({ 'round 2x3': 15 });
+    expect(faults(s)).toEqual([]);
+  });
+
+  it.each([['com porta', 0x69], ['sem porta que se conheça', 0]])('árvores encostadas a uma casa %s são árvores, e a casa é a casa', (_, door) => {
+    const scene = new Scene(30, 24);
+    scene.house(12, 9, 6, 5);
+    // a mata desce por trás do telhado e por um dos lados
+    scene.wood(10, 1, 5, 4);
+    scene.wood(18, 7, 2, 3);
+    scene.house(12, 9, 6, 5);
+    scene.paint(scene.over, 12 * 16, 9 * 16, 96, 80, () => 0);
+    for (let i = 9 * 16; i < 14 * 16; i++) scene.over.fill(0, i * 30 * 16 + 12 * 16, i * 30 * 16 + 18 * 16);
+    scene.tree(3, 16);
+    scene.behavior[13 * 30 + 15] = door;
+    const s = scene.study();
+    const houses = s.shapes.placements.filter((p) => p.stamp.kind === 'box');
+    expect(houses).toHaveLength(1);
+    expect(houses[0]!.stamp.w).toBe(6);
+    expect(houses[0]!.stamp.h).toBeLessThanOrEqual(6);
+    expect(s.shapes.placements.filter((p) => p.stamp.kind === 'round' && p.stamp.w === 2).length).toBeGreaterThanOrEqual(20);
+    expect(s.shapes.placements.every((p) => p.stamp.kind === 'box' || buildStamp(p.stamp, s.art, palette).height < 50)).toBe(true);
+  });
+
+  it('pedras iguais umas atrás das outras são pedras, e não uma coluna', () => {
+    const scene = new Scene(14, 12, false, true);
+    const boulder = (x: number, y: number) => {
+      scene.paint(scene.ground, x * 16, y * 16, 16, 16, (i, j) => (Math.hypot((i - 7.5) / 8, (j - 7.5) / 8.4) < 1 ? ((i + j) % 4 === 0 ? 11 : 10) : 0));
+      scene.block(x, y, 1, 1);
+    };
+    for (let y = 3; y < 9; y++) boulder(5, y);
+    const s = scene.study();
+    expect(kinds(s)).toEqual({ 'round 1x1': 6 });
+  });
+});

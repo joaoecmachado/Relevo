@@ -587,6 +587,27 @@ feitos numa bancada (`tests/scene.ts`).
   contagens, e como se leu a parede. Foi o que faltou para perceber a sala das
   estantes à primeira.
 
+### O segundo relatório
+
+Menos objetos no caminho (651 para 329) e menos casas gigantes (29 para 5), mas 46
+mapas piores e uma causa grande que a verificação não apontava:
+
+- **137 das 146 salas tinham móveis feitos rocha** (6920 células). O vazio à volta
+  de uma sala é preto opaco e colava-se a tudo o que toca na borda. No homebrew
+  esse vazio é transparente, por isso nunca se viu. O preto deixou de contar
+  como objeto, e «móveis fundidos num bloco» passou a ser um problema da lista.
+- **Patamares por onde se anda.** Só o rebordo é sólido, e cada lado dava uma
+  torre. Reconhecem-se por separarem duas elevações, ou por as nove peças
+  estarem no mapa pela ordem em que estão na folha do tileset. A rocha é
+  marcada como terreno antes de se separarem os objetos.
+- **Folhas da cor da relva.** Uma sombra pintada é a cor do chão mais escura, e
+  uma folha pode ter essa cor. A diferença: uma folha também aparece na camada
+  de cima.
+- **Árvores misturadas com edifícios** tiram-se do grupo depois de se conhecerem
+  as do resto do mapa.
+- **O que se repete por mais de metade da parede é papel**, mesmo que um móvel
+  solto tenha o mesmo tile por trás.
+
 ### Porque não se usou um dos projetos que já existem
 
 Pesquisado a meio do trabalho (devia ter sido no início). Há vários:
