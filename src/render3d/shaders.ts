@@ -216,6 +216,7 @@ ${COMMON}
 uniform sampler2D uColor;
 uniform sampler2D uCells;
 uniform sampler2D uUnder;
+uniform sampler2D uOccluders;
 uniform sampler2D uReflection;
 uniform mat4 uReflMatrix;
 uniform vec2 uColorSize;
@@ -268,7 +269,21 @@ float heightfieldAo(float own) {
   occ += hNE * pow(clamp(1.0 - length(vec2(dE, dN)) / reach, 0.0, 1.0), 2.0) * 0.7;
   occ += hSW * pow(clamp(1.0 - length(vec2(dW, dS)) / reach, 0.0, 1.0), 2.0) * 0.7;
   occ += hSE * pow(clamp(1.0 - length(vec2(dE, dS)) / reach, 0.0, 1.0), 2.0) * 0.7;
-  return 1.0 - 0.5 * clamp(occ, 0.0, 1.0);
+  return 1.0 - 0.6 * clamp(occ, 0.0, 1.0);
+}
+
+/**
+ * Oclusão vinda das camadas de cima: o que está pousado no chão (troncos,
+ * pedras, cercas) e o que está suspenso por cima dele (copas) tapa-lhe a luz
+ * do céu. O mapa tem um texel por tile, no espaço do mundo, e é lido com
+ * interpolação para a mancha sair suave. R: objetos pousados; G: lajes
+ * suspensas; B e A: as respetivas cotas, para nada se escurecer a si próprio.
+ */
+float layeredAo(vec3 world, float own) {
+  vec4 o = texture2D(uOccluders, (world.xz + 8.0) / vec2(256.0, 176.0));
+  float contact = o.r * step(own + 1.5, o.b * 64.0);
+  float canopy = o.g * step(own + 1.5, o.a * 64.0);
+  return 1.0 - clamp(0.8 * contact + 0.5 * canopy, 0.0, 0.8);
 }
 
 void main() {
@@ -328,7 +343,7 @@ void main() {
     albedo = side;
     ao = mix(1.0, mix(0.58, 1.0, smoothstep(0.0, 7.0, above)), uAo);
   } else if (uAo > 0.5 && material != 2) {
-    ao = heightfieldAo(vTopY);
+    ao = heightfieldAo(vTopY) * layeredAo(vWorld, vTopY);
   }
 
   float ndl = max(dot(n, uSunDir), 0.0);
@@ -362,7 +377,8 @@ void main() {
       float ripple = sin(vWorld.x * 0.9 + vWorld.z * 1.3 + uTime * 5.0) * 0.5 + 0.5;
       albedo *= 1.0 + uWind * (0.09 * gust * gust + 0.03 * ripple * gust);
     }
-    color = albedo * (ambientLight(n) * ao + uSunColor * sun);
+    // a oclusão tira sobretudo luz ambiente, e um pouco da direta para se ler ao sol
+    color = albedo * (ambientLight(n) * ao + uSunColor * sun * mix(1.0, ao, 0.5));
   }
 
   gl_FragColor = vec4(toSRGB(applyFog(color, vWorld)), 1.0);

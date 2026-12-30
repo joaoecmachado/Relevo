@@ -161,11 +161,11 @@ export async function tilePoint(page: Page, tx: number, ty: number): Promise<{ x
  * Compara duas capturas PNG do mesmo tamanho: devolve a fração de píxeis que
  * diferem a sério e quantas cores distintas tem a segunda.
  */
-export async function comparePng(page: Page, a: Buffer, b: Buffer): Promise<{ changed: number; colors: number }> {
+export async function comparePng(page: Page, a: Buffer, b: Buffer, threshold = 48): Promise<{ changed: number; colors: number }> {
   return page.evaluate(
-    async ([a64, b64]) => {
-      const load = async (b64: string) => {
-        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    async ([a64, b64, limit]) => {
+      const load = async (b64: unknown) => {
+        const bytes = Uint8Array.from(atob(b64 as string), (c) => c.charCodeAt(0));
         const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
         const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
         const ctx = canvas.getContext('2d')!;
@@ -179,12 +179,12 @@ export async function comparePng(page: Page, a: Buffer, b: Buffer): Promise<{ ch
       const colors = new Set<number>();
       for (let i = 0; i < ia.data.length; i += 4) {
         const d = Math.abs(ia.data[i]! - ib.data[i]!) + Math.abs(ia.data[i + 1]! - ib.data[i + 1]!) + Math.abs(ia.data[i + 2]! - ib.data[i + 2]!);
-        if (d > 48) changed++;
+        if (d > (limit as number)) changed++;
         colors.add((ib.data[i]! << 16) | (ib.data[i + 1]! << 8) | ib.data[i + 2]!);
       }
       return { changed: changed / (ia.data.length / 4), colors: colors.size };
     },
-    [a.toString('base64'), b.toString('base64')] as const,
+    [a.toString('base64'), b.toString('base64'), threshold] as const,
   );
 }
 

@@ -28,6 +28,8 @@ const FLOOR = -8;
 const TABLE_Y = -22;
 const CENTER = new THREE.Vector3(SCREEN_W / 2, 4, SCREEN_H / 2 + 4);
 const DEFAULT_PITCH = 0.9;
+/** Cor da névoa e do fundo para lá da mesa: um verde-acinzentado claro, para a distância ganhar ar. */
+const FOG_COLOR = 0x4a7570;
 const FOV = 24;
 
 type QualityLevel = 'high' | 'medium' | 'low';
@@ -172,6 +174,19 @@ export class Diorama {
   private readonly propDepthMaterial: THREE.ShaderMaterial;
 
   private readonly blankTexture = dataTexture(new Uint32Array([0xff000000]), 1, 1);
+  /** Oclusão entre camadas: um texel por tile, no espaço do mundo (ver layeredAo no shader). */
+  private readonly occluders = new Uint8Array(GRID_W * GRID_H * 4);
+  private readonly occluderWeights = new Float32Array(GRID_W * GRID_H * 2);
+  private readonly occluderTex = (() => {
+    const texture = new THREE.DataTexture(this.occluders, GRID_W, GRID_H, THREE.RGBAFormat, THREE.UnsignedByteType);
+    texture.magFilter = THREE.LinearFilter;
+    texture.minFilter = THREE.LinearFilter;
+    texture.wrapS = THREE.ClampToEdgeWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.generateMipmaps = false;
+    texture.needsUpdate = true;
+    return texture;
+  })();
   private readonly underPixels = new Uint32Array(SCREEN_W * SCREEN_H);
   private readonly betweenPixels = new Uint32Array(SCREEN_W * SCREEN_H);
   private readonly underTex = dataTexture(this.underPixels, SCREEN_W, SCREEN_H);
@@ -225,7 +240,7 @@ export class Diorama {
       uShadowOn: { value: 1 },
       uShadowTaps: { value: 16 },
       uShadowSoft: { value: 2.4 },
-      uFogColor: { value: new THREE.Color(0x12332f) },
+      uFogColor: { value: new THREE.Color(FOG_COLOR) },
       uFogDensity: { value: 0.0011 },
       uFogStart: { value: 500 },
       uCamPos: { value: new THREE.Vector3() },
@@ -253,6 +268,7 @@ export class Diorama {
         uColor: { value: null },
         uCells: { value: null },
         uUnder: { value: this.underTex },
+        uOccluders: { value: this.occluderTex },
         uColorSize: { value: new THREE.Vector2(TEX_W, TEX_H) },
         uGrid: { value: new THREE.Vector2(GRID_W, GRID_H) },
         uOffset: { value: new THREE.Vector2() },
@@ -498,7 +514,7 @@ export class Diorama {
     const { fx } = this;
     this.shared.uShadowOn!.value = fx.shadows ? 1 : 0;
     this.shared.uWind!.value = fx.wind ? 1 : 0;
-    this.shared.uFogDensity!.value = fx.fog ? 0.0012 : 0.00028;
+    this.shared.uFogDensity!.value = fx.fog ? 0.0026 : 0.0002;
     for (const layer of this.layers) {
       layer.uniforms.uAo!.value = fx.ao ? 1 : 0;
       layer.uniforms.uReflections!.value = fx.reflections && preset.reflectionScale > 0 ? 1 : 0;
@@ -613,7 +629,8 @@ export class Diorama {
     camera.updateProjectionMatrix();
     this.placeCamera(camera, this.distance);
     (this.shared.uCamPos!.value as THREE.Vector3).copy(camera.position);
-    this.shared.uFogStart!.value = this.distance - 150;
+    // a névoa começa a meio da maqueta: a parte da frente fica nítida e a de trás ganha ar
+    this.shared.uFogStart!.value = this.distance - 30;
     this.postUniforms.uNear!.value = camera.near;
     this.postUniforms.uFar!.value = camera.far;
     this.postUniforms.uFocus!.value = this.distance;
@@ -678,6 +695,8 @@ export class Diorama {
       }
     });
 
+    this.updateOccluders(frame, analysis);
+
     // o que está atrás do mundo é pintado no chão; o que está no meio fica como decalque
     const under: [LayerPick, LayerPick, LayerPick, LayerPick] = [0, 0, 0, 0];
     const between: [LayerPick, LayerPick, LayerPick, LayerPick] = [0, 0, 0, 0];
@@ -701,6 +720,73 @@ export class Diorama {
     this.hasWater = analysis.hasWater;
     this.shared.uWaterLevel!.value = analysis.hasWater ? analysis.waterLevel : -1000;
     this.hasScene = true;
+  }
+
+  /**
+   * Mapa de oclusão entre camadas. Cada célula das camadas de cima deixa uma
+   * marca no chão por baixo de si, com um peso proporcional ao que realmente
+   * tem desenhado (um poste pesa menos do que uma pedra). As camadas podem
+   * ter scroll diferente, por isso as marcas são distribuídas pelos quatro
+   * texels vizinhos no espaço do mundo.
+   */
+  private updateOccluders(frame: FrameDecoder, analysis: SceneAnalysis): void {
+    const data = this.occluders;
+    const weights = this.occluderWeights;
+    data.fill(0);
+    weights.fill(0);
+    const order = analysis.worldOrder;
+    for (let k = 1; k < order.length; k++) {
+      const bg = order[k]!;
+      const grid = frame.grids[bg]!;
+      const cells = analysis.cells[bg]!;
+      for (let cy = 0; cy < GRID_ROWS; cy++) {
+        for (let cx = 0; cx < GRID_COLS; cx++) {
+          const o = (cy * GRID_W + cx) * CELL_FIELDS;
+          if (!cells[o + CELL_PRESENT]) continue;
+          const top = cells[o + CELL_TOP]!;
+          if (top <= 0.5) continue;
+          let filled = 0;
+          const row0 = cy * 8 * TEX_W + cx * 8;
+          for (let y = 0; y < 8; y++) {
+            const row = row0 + y * TEX_W;
+            for (let x = 0; x < 8; x++) if (grid.color[row + x] !== 0) filled++;
+          }
+          if (filled === 0) continue;
+          const base = cells[o + CELL_BASE]!;
+          const slab = base > 0;
+          // uma copa alta tapa menos céu do que uma baixa
+          // (um objeto fino já tapa a luz ao chão mesmo ao pé de si: o peso satura cedo)
+          const weight = slab ? Math.min(1, filled / 40) * Math.max(0.35, 1 - base / 48) : Math.min(1, filled / 18);
+          const level = Math.min(255, Math.round((slab ? base : top) * 4));
+          // centro da célula no mundo -> coordenadas contínuas de texel
+          const u = (cx * 8 - grid.offX + 4 + 8) / 8 - 0.5;
+          const v = (cy * 8 - grid.offY + 4 + 8) / 8 - 0.5;
+          const u0 = Math.floor(u);
+          const v0 = Math.floor(v);
+          const fu = u - u0;
+          const fv = v - v0;
+          for (let j = 0; j < 2; j++) {
+            const ty = v0 + j;
+            if (ty < 0 || ty >= GRID_H) continue;
+            for (let i = 0; i < 2; i++) {
+              const tx = u0 + i;
+              if (tx < 0 || tx >= GRID_W) continue;
+              const share = (i ? fu : 1 - fu) * (j ? fv : 1 - fv);
+              if (share <= 0.01) continue;
+              const t = ty * GRID_W + tx;
+              weights[t * 2 + (slab ? 1 : 0)]! += weight * share;
+              const h = t * 4 + (slab ? 3 : 2);
+              if (level > data[h]!) data[h] = level;
+            }
+          }
+        }
+      }
+    }
+    for (let t = 0; t < GRID_W * GRID_H; t++) {
+      data[t * 4] = Math.min(255, Math.round(weights[t * 2]! * 255));
+      data[t * 4 + 1] = Math.min(255, Math.round(weights[t * 2 + 1]! * 255));
+    }
+    this.occluderTex.needsUpdate = true;
   }
 
   render(nowMs: number): void {
@@ -753,7 +839,7 @@ export class Diorama {
 
     // 3. cena
     renderer.setRenderTarget(this.sceneTarget);
-    renderer.setClearColor(0x12332f, 1);
+    renderer.setClearColor(FOG_COLOR, 1);
     renderer.clear(true, true, false);
     renderer.render(this.scene, camera);
 
@@ -834,6 +920,7 @@ export class Diorama {
     if (this.disposed) return;
     this.disposed = true;
     this.sprites.dispose();
+    this.occluderTex.dispose();
     this.shadowTarget.dispose();
     this.sceneTarget.dispose();
     this.reflectionTarget.dispose();

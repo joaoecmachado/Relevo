@@ -260,9 +260,19 @@ jogo fez na sessão original.
   com um pixel de margem onde o shader traça um contorno escuro; no mapa de
   sombras o plano vira-se para o sol, e há uma sombra de contacto por baixo.
 - **Luz:** iluminação própria em vez dos materiais do Three.js — sol com
-  mapa de sombras filtrado (sombras suaves), luz do céu e do chão, oclusão
-  calculada a partir das alturas vizinhas, nevoeiro por distância. A direção
+  mapa de sombras filtrado (sombras suaves), luz do céu e do chão. A direção
   e a altura do sol são do perfil.
+- **Oclusão**, em três partes: junto a vizinhos mais altos na mesma camada
+  (calculada no mapa de alturas); na base das paredes; e **entre camadas** —
+  o que está pousado no chão (troncos, pedras, cercas) e as copas suspensas
+  por cima dele escurecem o chão por baixo. Esta última usa um mapa com um
+  texel por tile, lido com interpolação para a mancha sair suave. A primeira
+  versão só tinha as duas primeiras e quase não se via: um teste que liga e
+  desliga cada efeito mostrou que a oclusão mudava 0,05 % dos píxeis.
+- **Nevoeiro:** névoa por distância, clara e ligeiramente fria, que só começa
+  a meio da maqueta — a frente fica nítida e o fundo ganha ar. A primeira
+  versão desvanecia para a cor escura da mesa e lia-se como sombra, não como
+  névoa.
 - **Materiais:** relva (ondula com o vento), água (plano mais baixo, reflexo
   planar da cena, brilho do sol, ondulação), pedra e madeira (faces laterais
   com textura própria).
@@ -353,9 +363,11 @@ tiles, onde um teste confirma que a imagem é igual, pixel a pixel, à do core.
 - **Testes de ponta a ponta** (`e2e/`), todos contra a build de produção e só
   com a demo de primeira parte: saves (guardar, recarregar, importar,
   comparar; ROM errada; ficheiros danificados; autosave), descodificação
-  pixel a pixel, vista 3D e regresso ao 2D, editor e formato do perfil,
-  toque, comando, orçamento de tempo por frame, lógica do jogo intacta,
-  privacidade da ROM, e alojamento estático.
+  pixel a pixel, vista 3D e regresso ao 2D, cada efeito visual (ligar,
+  desligar e medir a diferença na imagem), editor e formato do perfil, toque,
+  comando, som, orçamento de tempo por frame, lógica do jogo intacta,
+  privacidade da ROM, alojamento estático, browser sem WebGL e contexto
+  gráfico perdido.
 - **"Não alteres a lógica do jogo" é um teste** (`e2e/logic.spec.ts`): a
   mesma sequência de botões, frame a frame, é jogada só em 2D e depois com
   3D, câmara, editor, troca de vista e de qualidade pelo meio. RAM, memória
