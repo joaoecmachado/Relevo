@@ -220,7 +220,7 @@
 +	}
 +}
 +
-+// 1 when a Game Boy Advance game is loaded, 0 otherwise
++// 1 when a GBA game is loaded, 0 otherwise
 +EMSCRIPTEN_KEEPALIVE int relevoIsGBA(void) {
 +	return renderer && renderer->core && renderer->core->platform(renderer->core) == mPLATFORM_GBA;
 +}

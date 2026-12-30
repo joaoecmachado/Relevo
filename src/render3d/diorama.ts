@@ -209,6 +209,8 @@ export class Diorama {
   private constructor(canvas: HTMLCanvasElement, context: WebGL2RenderingContext) {
     this.renderer = new THREE.WebGLRenderer({ canvas, context });
     this.renderer.autoClear = false;
+    // as contagens de chamadas e triângulos somam todas as passagens de um frame
+    this.renderer.info.autoReset = false;
     this.renderer.setClearColor(0x0f2e2a, 1);
 
     const soil = new THREE.Color(0x5b4027);
@@ -704,6 +706,7 @@ export class Diorama {
   render(nowMs: number): void {
     if (this.disposed || !this.hasScene) return;
     const { renderer, shared, camera } = this;
+    renderer.info.reset();
     shared.uTime!.value = (nowMs / 1000) % 3600;
     const right = shared.uRight!.value as THREE.Vector3;
     const sun = shared.uSunDir!.value as THREE.Vector3;
@@ -757,6 +760,12 @@ export class Diorama {
     // 4. profundidade de campo e vinheta, para o ecrã
     renderer.setRenderTarget(null);
     renderer.render(this.postScene, this.postCamera);
+  }
+
+  /** Custo do último frame desenhado: chamadas de desenho, triângulos e resolução. */
+  get stats(): { calls: number; triangles: number; width: number; height: number; quality: QualityLevel } {
+    const { render } = this.renderer.info;
+    return { calls: render.calls, triangles: render.triangles, width: this.sceneTarget.width, height: this.sceneTarget.height, quality: this.quality };
   }
 
   private swapMaterials(depth: boolean): void {

@@ -127,9 +127,10 @@
           </div>
 
           <div class="legend-actions">
-            <button type="button" class="btn" id="btn-mark-screen" data-i18n="editor.markScreen">Reconhecer este ecrã</button>
+            <button type="button" class="btn" id="btn-mark-screen" data-i18n="editor.markScreen">Reconhecer esta camada</button>
             <button type="button" class="btn btn-quiet" id="btn-forget" data-i18n="editor.forget">Esquecer este tile</button>
           </div>
+          <p class="fine" data-i18n="editor.markHint">Junta ao perfil, planos, os tiles desta camada que ainda lá não estão. Sem tile escolhido, usa a camada com mais tiles. O que o perfil não conhece fica em 2D.</p>
 
           <div class="field">
             <label class="field-label" for="in-sun" data-i18n="editor.sun">Direção do sol</label>
@@ -248,7 +249,7 @@
               <div><dt>A, B</dt><dd>X, Z</dd></div>
               <div><dt>L, R</dt><dd>A, S</dd></div>
               <div><dt>Start, Select</dt><dd>Enter, Backspace</dd></div>
-              <div><dt data-i18n="keys.toggle">Alternar 2D e 3D</dt><dd>Tab</dd></div>
+              <div><dt data-i18n="keys.toggle">Alternar 2D e 3D</dt><dd>V</dd></div>
               <div><dt data-i18n="keys.pause">Pausa</dt><dd>P</dd></div>
               <div><dt data-i18n="keys.fast">Avanço rápido</dt><dd data-i18n="keys.space">Espaço</dd></div>
               <div><dt data-i18n="keys.editor">Editar perfil</dt><dd>E</dd></div>
@@ -261,6 +262,10 @@
               <button type="button" class="btn" id="m-clear" data-i18n="action.clearData">Apagar saves e perfis guardados</button>
             </div>
             <p class="fine" id="about-line"></p>
+            <p class="fine">
+              <a href="./licenses/README.txt" target="_blank" rel="noopener" data-i18n="about.licenses">Licenças e código-fonte dos componentes</a>
+              <a href="https://github.com/joaoecmachado/Relevo" target="_blank" rel="noopener noreferrer" data-i18n="about.source">Código-fonte do Relevo</a>
+            </p>
           </section>
         </div>
       </dialog>

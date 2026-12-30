@@ -72,7 +72,10 @@ export class App {
   private unrecognizedStreak = 0;
   private showing3d = false;
   private fastForward = false;
-  private autoQuality: FixedQuality = 'high';
+  /** Em ecrãs de toque começa-se por baixo: sobe sozinha se houver folga. */
+  private autoQuality: FixedQuality = window.matchMedia('(pointer: coarse)').matches ? 'medium' : 'high';
+  /** Médias móveis do trabalho por frame no processador, em milissegundos. */
+  private readonly perf = { decode: 0, scene: 0, draw: 0 };
   private slowFrames = 0;
   private fastFrames = 0;
   private fpsFrames = 0;
@@ -86,6 +89,10 @@ export class App {
   async start(): Promise<void> {
     localizeDocument();
     this.settings = await loadSettings();
+    // ?view=2d|3d fixa a vista inicial desta visita sem mexer no que está guardado
+    const forcedView = new URLSearchParams(location.search).get('view');
+    if (forcedView === '2d' || forcedView === '3d') this.settings.view = forcedView;
+    this.drawRulers();
     this.mixer = new InputMixer({
       press: (b) => this.emulator?.press(b),
       release: (b) => this.emulator?.release(b),
@@ -101,6 +108,17 @@ export class App {
       exportProfile: () => this.exportProfile(),
       importProfile: () => void this.importProfile(),
       diorama: () => (this.showing3d ? this.diorama : null),
+      pause: () => {
+        const emulator = this.emulator;
+        if (!emulator?.hasGame || emulator.paused) return false;
+        emulator.pause();
+        this.refreshButtons();
+        return true;
+      },
+      resume: () => {
+        this.emulator?.resume();
+        this.refreshButtons();
+      },
     });
     this.diorama = Diorama.create(this.screen3d);
     this.wireUi();
@@ -411,8 +429,7 @@ export class App {
     }
     this.settings.view = view;
     saveSettings(this.settings);
-    this.recognizedStreak = 0;
-    this.unrecognizedStreak = 0;
+    this.settleRecognition();
     this.refreshButtons();
   }
 
@@ -425,12 +442,61 @@ export class App {
     this.showing3d = show;
     this.screen3d.hidden = !show;
     this.hudCanvas.hidden = !show;
+    this.stillShown = false;
     this.root.dataset.view = show ? '3d' : '2d';
   }
 
+  /**
+   * Com o jogo em pausa o core não redesenha o seu canvas. Se entretanto o
+   * estado mudou (um save importado, um avanço frame a frame), o 2D ficaria a
+   * mostrar o frame antigo. Nesse caso desenha-se por cima o frame atual,
+   * composto a partir da mesma memória de vídeo — só em ecrãs de tiles, que
+   * são os que o descodificador reproduz pixel a pixel.
+   */
+  private drawStill(fresh: boolean): void {
+    const paused = this.emulator?.paused ?? false;
+    if (!paused) this.steppedWhilePaused = false;
+    else if (fresh) this.steppedWhilePaused = true;
+    const want = !this.showing3d && paused && this.steppedWhilePaused && this.frame.tileMode && !this.frame.regs.forcedBlank;
+    if (want && (fresh || !this.stillShown)) {
+      this.frame.compose(this.hudPixels, { backdrop: true, layers: [1, 1, 1, 1], sprite: () => true });
+      this.hudCtx.putImageData(this.hudImage, 0, 0);
+    }
+    if (want !== this.stillShown) {
+      this.stillShown = want;
+      if (!this.showing3d) this.hudCanvas.hidden = !want;
+      // ao voltar ao 3D, a camada de menus tem de ser redesenhada
+      if (!want) this.sceneDirty = true;
+    }
+  }
+
+  private steppedWhilePaused = false;
+  private stillShown = false;
+
   private reanalyze(): void {
-    if (!this.session || !this.emulator?.hasGame || this.lastSerial === this.session.staleSerial) return;
-    analyzeFrame(this.frame, this.session.profile, this.settings.autoGuess, this.analysis);
+    if (!this.hasDecodedFrame()) return;
+    analyzeFrame(this.frame, this.session!.profile, this.settings.autoGuess, this.analysis);
+    this.settleRecognition();
+  }
+
+  /** Há um frame deste jogo já descodificado (e não um resto do jogo anterior). */
+  private hasDecodedFrame(): boolean {
+    return !!this.session && !!this.emulator?.hasGame && this.lastSerial !== 0 && this.lastSerial !== this.session.staleSerial;
+  }
+
+  /**
+   * Depois de uma decisão de quem usa a app (mudar de vista, editar o perfil)
+   * a vista acerta-se logo com a análise atual, sem esperar pelos dois frames
+   * de confirmação. É o que permite ver o resultado com o jogo em pausa.
+   */
+  private settleRecognition(): void {
+    if (!this.hasDecodedFrame()) {
+      this.recognizedStreak = 0;
+      this.unrecognizedStreak = 0;
+      return;
+    }
+    this.recognizedStreak = this.analysis.recognized ? 2 : 0;
+    this.unrecognizedStreak = this.analysis.recognized ? 0 : 2;
     this.sceneDirty = true;
   }
 
@@ -457,6 +523,20 @@ export class App {
     });
     analysis.uiSprites = uiSprites;
     this.hudCtx.putImageData(this.hudImage, 0, 0);
+  }
+
+  /** Números das réguas: colunas e linhas de tiles do ecrã do jogo (30 por 20). */
+  private drawRulers(): void {
+    const make = (host: HTMLElement, count: number, axis: 'left' | 'top') => {
+      for (let n = 0; n < count; n += 5) {
+        const label = document.createElement('span');
+        label.textContent = String(n);
+        label.style[axis] = `${(n / count) * 100}%`;
+        host.append(label);
+      }
+    };
+    make(byId('ruler-x'), 30, 'left');
+    make(byId('ruler-y'), 20, 'top');
   }
 
   private layoutStage(): void {
@@ -500,8 +580,10 @@ export class App {
             });
           }
         } else {
+          const t0 = performance.now();
           this.frame.decode(emulator.snapshot);
           analyzeFrame(this.frame, session.profile, this.settings.autoGuess, this.analysis);
+          this.perf.decode += (performance.now() - t0 - this.perf.decode) * 0.05;
           fresh = true;
           if (this.analysis.recognized) {
             this.recognizedStreak++;
@@ -522,14 +604,18 @@ export class App {
 
     if (show && this.diorama && emulator) {
       try {
+        const t0 = performance.now();
         if (fresh || this.sceneDirty) {
           if (this.analysis.recognized) {
             this.diorama.update(this.frame, this.analysis, emulator.snapshot);
             this.drawHud();
           }
           this.sceneDirty = false;
+          this.perf.scene += (performance.now() - t0 - this.perf.scene) * 0.05;
         }
+        const t1 = performance.now();
         this.diorama.render(now);
+        this.perf.draw += (performance.now() - t1 - this.perf.draw) * 0.05;
       } catch (error) {
         // Qualquer falha do 3D devolve o 2D original, sem interromper o jogo.
         console.error('3D desativado depois de um erro', error);
@@ -540,6 +626,7 @@ export class App {
       }
     }
     this.show3d(show);
+    this.drawStill(fresh);
     this.editor.tick(fresh);
     this.measure(now, dt, show);
     this.updateStatus();
@@ -867,6 +954,8 @@ export class App {
       exportSave: async () => Array.from((await this.exportSaveBytes()) ?? []),
       importSave: async (bytes: ArrayLike<number>, acceptMismatch?: boolean) =>
         this.importSaveBytes(Uint8Array.from(bytes), acceptMismatch === undefined ? undefined : async () => acceptMismatch),
+      profileJson: () => this.session?.profile.toJSON() ?? null,
+      perf: () => ({ ...this.perf, autoQuality: this.autoQuality, ...(this.diorama?.stats ?? null) }),
       press: (b: Button) => this.mixer.set('script', b, true),
       release: (b: Button) => this.mixer.set('script', b, false),
       status: () => ({

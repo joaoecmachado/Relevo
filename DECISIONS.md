@@ -65,7 +65,10 @@ tinha acesso aos binários do emsdk nem a Docker, por isso o Emscripten 3.1.52
 foi montado a partir do código-fonte, com o LLVM 18.1.3 do sistema e o
 Binaryen 116 compilado localmente. O fork usa o Emscripten 7.0.5 no seu
 Dockerfile; a versão mais antiga foi a mais recente compatível com o LLVM 18
-disponível. Diferenças em relação ao pacote publicado:
+disponível. `core/build.sh` refaz tudo a partir do código (commit fixo, com
+verificação do SHA-256 do arquivo, mais o patch); corrido numa pasta limpa
+neste ambiente deu os três ficheiros iguais, byte a byte, aos que estão em
+`public/core/`. Diferenças em relação ao pacote publicado:
 
 - sem `--preload-file shaders` (o Relevo não usa os shaders do mGBA; menos um
   ficheiro para servir);
@@ -161,9 +164,14 @@ compara RAM de trabalho, VRAM/OAM/paleta/registos, save do cartucho, número
 do frame e o save state. Depois corre mais 30 frames e compara com o que o
 jogo fez na sessão original.
 
-- O save state reimportado é igual byte a byte **exceto 36 bytes de
-  contabilidade de tempo dos canais de som 1 e 2** (0x130–0x153), que o core
-  recalcula ao carregar; o teste mascara essa zona e compara o resto.
+- O save state reimportado é igual byte a byte **exceto 6 bytes de
+  contabilidade de tempo dos canais de som 1 e 2**, que o core recalcula ao
+  carregar. Estão todos na zona 0x130–0x153 (36 bytes); o teste mascara essa
+  zona, compara o resto e confirma que 30 frames depois o jogo está igual.
+- Um save state é a memória da consola: traz inevitavelmente o que o jogo
+  tinha carregado em RAM e VRAM nesse instante (como em qualquer emulador).
+  O que nunca traz é a ROM; `e2e/privacy.spec.ts` procura bocados do código
+  da ROM no ficheiro exportado e em tudo o que fica no dispositivo.
 - Há também testes para: save de outra ROM (aviso, cancelar, aceitar),
   ficheiro danificado, ficheiro que não é um save, e autosave a retomar
   depois de recarregar.
@@ -180,3 +188,199 @@ jogo fez na sessão original.
   nem do fabricante, nem logótipos. Usa-se só a extensão `.gba` e a sigla
   como designação técnica do formato. Os nomes de projetos de terceiros
   (mGBA, Three.js, etc.) aparecem só onde as licenças o exigem.
+- **A tecla que alterna 2D/3D é o `V`** (de "vista"). A primeira escolha foi
+  o Tab, mas isso tirava o Tab a quem navega pelos controlos com o teclado.
+  Os botões 2D/3D da barra fazem o mesmo, e num comando é o botão de cima.
+- Em ecrãs pequenos a base fica por baixo do ecrã do jogo: cruzeta e L à
+  esquerda, A, B e R à direita, Select e Start ao centro. Deitado, os botões
+  ficam por cima das margens. Sem jogo aberto não há botões de jogo.
+
+## 5. Etapa 2 — reconstruir a cena e dar-lhe relevo
+
+### Descodificar o que o jogo desenhou (`src/ppu/`)
+
+- A cena não sai dos píxeis finais: sai dos **tilemaps, camadas e sprites**
+  lidos da memória de vídeo, como pedido. Para cada fundo de texto
+  descodifica-se uma janela de 32 por 22 células à volta do ecrã (cor de cada
+  pixel e identidade de cada tile); os sprites vêm da OAM.
+- **Prova de que a leitura está certa:** o mesmo descodificador compõe a
+  imagem 2D por software e `e2e/ppu.spec.ts` compara-a com os píxeis do core
+  em todos os ecrãs de tiles da demo (título com scroll, fade, mapa com
+  quatro camadas, sprites normais e com rotação, menu, diálogo): zero píxeis
+  de diferença. Um controlo negativo estraga a paleta de propósito e confirma
+  que a comparação dá por isso.
+- **Identidade de um tile:** hash de 53 bits dos 32 ou 64 bytes do padrão na
+  VRAM mais o banco de paleta, escrito com 14 dígitos hexadecimais. Não
+  depende da posição no mapa nem do número do tile, por isso o perfil
+  sobrevive a jogos que carregam os mesmos gráficos em sítios diferentes.
+  Consequências assumidas: o mesmo desenho com outra paleta é outro tile; um
+  tile animado tem um hash por imagem da animação (a demo tem a água assim e
+  o perfil conhece as imagens todas).
+
+### Reconhecer o ecrã (`src/scene/analysis.ts`)
+
+- Uma camada é **mundo** quando o perfil conhece pelo menos 12 das suas
+  células visíveis e 35 % das preenchidas (sem contar as marcadas como
+  texto). Um ecrã é **reconhecido** quando tem pelo menos uma camada assim.
+- Tudo o resto fica em 2D: camadas à frente do mundo são desenhadas numa
+  sobreposição 2D nítida (menus, texto, HUD); camadas atrás são pintadas no
+  chão; camadas no meio ficam como decalque. Fundos com rotação e escala
+  nunca são mundo.
+- Modos bitmap, ecrã desligado e ecrãs sem nenhuma camada conhecida mostram
+  **o 2D original do core**, que está sempre a ser desenhado por baixo:
+  voltar atrás é só esconder o canvas 3D, sem recarregar nada. Para não
+  piscar numa transição, a troca só acontece ao segundo frame seguido com o
+  mesmo veredicto. Se o WebGL 2 falhar ou o 3D lançar um erro, a vista 3D é
+  desligada e o jogo continua em 2D.
+- **Sprites de menu:** um sprite à frente de uma camada 2D e pousado sobre
+  píxeis opacos dela (o cursor do menu de pausa da demo) é desenhado com o
+  menu; os outros são personagens e objetos do mundo.
+- Tiles do mundo que o perfil ainda não conhece entram planos (altura 0). O
+  material pode ser adivinhado pela cor média (opção do menu); a altura nunca
+  é adivinhada.
+
+### A maqueta (`src/render3d/`)
+
+- **Relevo:** cada camada do mundo é uma grelha de blocos de 8 por 8 píxeis.
+  A altura vem de uma textura de dados (uma célula por tile) e a cor é a da
+  própria camada do jogo. A camada de trás é o chão, com paredes de terra
+  entre blocos de alturas diferentes e um pedestal.
+- **Camadas com transparência** (troncos, copas, cercas) não podem ser
+  caixas: as paredes seguem o contorno dos píxeis opacos
+  (`perimeter.ts`), com troços seguidos fundidos. Um tile pode ser uma laje
+  suspensa (`b` no perfil): é assim que as copas ficam no ar por cima dos
+  troncos e as personagens passam por baixo.
+- **Decisão sobre a demo:** os troncos, pedras, cercas e corrimões passaram
+  para uma camada própria recortada. Num só fundo opaco saíam como blocos
+  maciços com o chão pintado nas faces; é também assim que muitos jogos
+  separam o chão dos objetos.
+- **Sprites:** planos verticais virados para a câmara, assentes na cota do
+  chão por baixo dos seus pés (ignorando lajes suspensas). Peças empilhadas
+  da mesma personagem são agrupadas. Cada grupo é desenhado para um atlas
+  com um pixel de margem onde o shader traça um contorno escuro; no mapa de
+  sombras o plano vira-se para o sol, e há uma sombra de contacto por baixo.
+- **Luz:** iluminação própria em vez dos materiais do Three.js — sol com
+  mapa de sombras filtrado (sombras suaves), luz do céu e do chão, oclusão
+  calculada a partir das alturas vizinhas, nevoeiro por distância. A direção
+  e a altura do sol são do perfil.
+- **Materiais:** relva (ondula com o vento), água (plano mais baixo, reflexo
+  planar da cena, brilho do sol, ondulação), pedra e madeira (faces laterais
+  com textura própria).
+- **Profundidade de campo e vinheta** numa passagem final, com foco no
+  centro da maqueta: é o que lhe dá o ar de miniatura.
+- **Câmara:** em perspetiva, inclinada, com rotação limitada (arrastar) e
+  zoom. A maqueta assenta numa base de corte desenhada em 3D que continua a
+  da página.
+- Three.js é usado como camada de WebGL (geometria, alvos de desenho,
+  matrizes); os shaders são todos do Relevo.
+
+## 6. Etapa 3 — materiais, água e editor de perfis
+
+- **Editar é sempre por tile, nunca por posição:** clica-se num tile do ecrã
+  e os valores ficam associados ao hash. Todos os tiles iguais mudam logo,
+  neste ecrã e nos outros.
+- Funciona nas duas vistas. Em 2D escolhe-se a camada da frente que tem um
+  pixel opaco no ponto clicado (com um botão para passar à de trás). Em 3D
+  lança-se um raio contra o relevo; os menus, que continuam em 2D por cima,
+  escolhem-se como em 2D.
+- **Escolher e Pintar são coisas diferentes.** Em "Escolher" os controlos
+  mostram e alteram o tile escolhido. Em "Pintar" definem um pincel que só é
+  aplicado por onde se arrasta. Na primeira versão mexer no pincel alterava
+  também o último tile escolhido; um teste apanhou-o.
+- "Reconhecer esta camada" junta ao perfil, planos, os tiles visíveis que
+  faltam. É por camada (a do tile escolhido ou a maior) e não pelo ecrã
+  inteiro, para não transformar o HUD em chão.
+- Abrir o editor pausa o jogo e fechar devolve-o. Com o jogo em pausa o
+  resultado de cada alteração vê-se logo, sem esperar pelos dois frames de
+  confirmação.
+- **O perfil é um JSON só com hashes e parâmetros.** A importação aceita
+  apenas os campos conhecidos (`h`, `b`, `m`, `r`, sol, nome) e descarta tudo
+  o resto, por isso um perfil não consegue transportar gráficos nem outra
+  coisa. A amostra do tile que o editor mostra é desenhada a partir da
+  memória do jogo e não é guardada. Os perfis ficam no IndexedDB do
+  dispositivo e exportam-se para ficheiro.
+- Não há perfis de jogos comerciais no repositório: só o da demo.
+
+## 7. Etapa 4 — toque, comando e 60 fps
+
+- **Toque:** botões no ecrã com eventos de ponteiro e captura, vários dedos
+  ao mesmo tempo; a cruzeta lê a posição do dedo, com oito direções e
+  deslize entre elas sem levantar. Aparecem sozinhos em dispositivos de
+  toque e podem ligar-se no menu.
+- **Comando:** Gamepad API, lida uma vez por frame, disposição standard. O
+  manípulo direito roda a maqueta.
+- Teclado, toque e comando somam-se (`InputMixer`): um botão está premido
+  enquanto alguma origem o tiver premido.
+- **60 fps — o que foi feito:**
+  - o core corre na sua própria thread; a do browser só lê o instantâneo e
+    desenha;
+  - o trabalho por frame no processador (ler, descodificar, analisar,
+    atualizar a cena) mediu 1,0 ms na máquina de desenvolvimento, e um teste
+    falha se passar de 5 ms;
+  - a cena são 26 chamadas de desenho e cerca de 65 mil triângulos por
+    frame, somando as quatro passagens;
+  - três níveis de qualidade (resolução, tamanho e filtragem das sombras,
+    reflexos, profundidade de campo) e um modo automático que desce depressa
+    quando os frames atrasam e sobe devagar; em ecrãs de toque começa no
+    nível médio;
+  - cada efeito pode ser desligado no menu, e "Mostrar fps" mostra os fps e
+    o nível em uso.
+- **60 fps — o que não foi medido:** ver o fim deste documento. O ambiente
+  de desenvolvimento não tem placa gráfica; o WebGL correu em software.
+
+## 8. O 2D em pausa
+
+Com o jogo em pausa o core não redesenha o seu canvas. Quando o estado muda
+nessa altura (importar um save, avançar frame a frame nos testes), o 2D
+ficaria a mostrar o frame antigo. Nesse caso o Relevo desenha por cima o
+frame atual, composto a partir da memória de vídeo. Só o faz em ecrãs de
+tiles, onde um teste confirma que a imagem é igual, pixel a pixel, à do core.
+
+## 9. Publicação e verificações automáticas
+
+- GitHub Pages por GitHub Actions (`.github/workflows/pages.yml`): tipos,
+  testes unitários, build, verificação de conteúdo de terceiros, testes de
+  ponta a ponta e só depois a publicação. Versões das ações escolhidas por
+  correrem em Node 24 (o Node 20 deixou de existir nos runners em 2026).
+- **Isolamento entre origens:** o Pages não envia os cabeçalhos COOP/COEP de
+  que a memória partilhada precisa; o `coi-serviceworker` acrescenta-os.
+  `e2e/pages.spec.ts` serve `dist/` num subcaminho, sem cabeçalhos, e
+  confirma que o site arranca assim.
+- **Um segundo fluxo** (`rebuild.yml`) recompila o core e a demo a partir do
+  código e corre os testes com o core acabado de compilar. Não publica.
+- **Testes de ponta a ponta** (`e2e/`), todos contra a build de produção e só
+  com a demo de primeira parte: saves (guardar, recarregar, importar,
+  comparar; ROM errada; ficheiros danificados; autosave), descodificação
+  pixel a pixel, vista 3D e regresso ao 2D, editor e formato do perfil,
+  toque, comando, orçamento de tempo por frame, lógica do jogo intacta,
+  privacidade da ROM, e alojamento estático.
+- **"Não alteres a lógica do jogo" é um teste** (`e2e/logic.spec.ts`): a
+  mesma sequência de botões, frame a frame, é jogada só em 2D e depois com
+  3D, câmara, editor, troca de vista e de qualidade pelo meio. RAM, memória
+  de vídeo, save do cartucho, save state e número do frame têm de acabar
+  iguais.
+- **"A ROM nunca é enviada" é um teste** (`e2e/privacy.spec.ts`): todos os
+  pedidos de rede de uma sessão completa têm de ser GET, sem corpo, à própria
+  origem; nenhum bocado do código da ROM pode aparecer no save exportado, no
+  IndexedDB, no localStorage ou em caches.
+
+## 10. Licenças e a regra "nada de terceiros"
+
+- O Relevo é MIT. O core é MPL-2.0: distribui-se o binário, o patch (também
+  MPL-2.0) e o guião que o reconstrói; `THIRD_PARTY_NOTICES.md` e
+  `licenses/README.txt` (publicado com o site e ligado no menu) dizem onde
+  está o código-fonte. Os textos das licenças dos componentes compilados
+  dentro do core (inih, zlib, libpng, SDL 2, Emscripten, musl) vão com o
+  site.
+- `scripts/check-no-third-party.ts` corre em cada build e falha com: ficheiros
+  binários fora de uma lista curta (a demo, o core, as capturas da demo, o
+  tipo de letra); uma demo que não seja o homebrew do repositório (cabeçalho,
+  zona do logótipo a zeros, hash); nomes de marcas de consolas, editoras e
+  séries de jogos no texto do repositório ou do site. A lista de nomes
+  proibidos guarda só hashes, para nem ela os trazer para o repositório.
+- **Limite assumido:** o binário do core é código de terceiros e contém, como
+  texto interno, o nome da consola e uma base de dados de comandos com nomes
+  de fabricantes (vem do SDL). Não foi retirado: exigiria manter um fork
+  maior do SDL e do mGBA. Não aparece na interface, nas capturas nem no
+  código do Relevo.
+- As capturas em `docs/` foram feitas só com a demo.

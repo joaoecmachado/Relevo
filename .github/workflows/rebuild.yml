@@ -1,0 +1,96 @@
+name: Reconstruir a partir do código
+
+# O core de emulação e a demo estão no repositório já compilados. Este fluxo
+# refaz os dois a partir do código-fonte, compara com o que está guardado e
+# corre os testes com o core acabado de compilar. Não publica nada.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'core/**'
+      - 'homebrew/**'
+      - '.github/workflows/rebuild.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Core mGBA + patch do Relevo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Compilar com o Emscripten 3.1.52
+        run: |
+          docker run --rm -v "$PWD":/src -w /src emscripten/emsdk:3.1.52 bash -c '
+            set -e
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends make cmake patch curl ca-certificates git >/dev/null
+            WORK=/tmp/core OUT=/src/core/.out bash core/build.sh
+          '
+      - name: Comparar com o core guardado no repositório
+        run: |
+          {
+            echo "### Core reconstruído"
+            echo '```'
+            (cd core/.out && sha256sum mgba.js mgba.wasm mgba.worker.mjs)
+            echo '```'
+            echo "### Core no repositório"
+            echo '```'
+            (cd public/core && sha256sum mgba.js mgba.wasm mgba.worker.mjs)
+            echo '```'
+            if cmp -s core/.out/mgba.wasm public/core/mgba.wasm && cmp -s core/.out/mgba.js public/core/mgba.js; then
+              echo "Iguais byte a byte."
+            else
+              echo "Diferentes: o binário do repositório foi compilado com o LLVM 18.1.3 do Ubuntu e este com o LLVM da imagem do emsdk. Os testes abaixo correm com o core reconstruído."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Usar o core reconstruído
+        run: cp core/.out/mgba.js core/.out/mgba.wasm core/.out/mgba.worker.mjs public/core/
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Testes de ponta a ponta com o core reconstruído
+        run: |
+          if [ -x /usr/bin/google-chrome ]; then export RELEVO_CHROME=/usr/bin/google-chrome; else npx playwright install --with-deps chromium; fi
+          npm run test:e2e
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: core-reconstruido
+          path: core/.out
+          retention-days: 14
+          if-no-files-found: ignore
+
+  demo:
+    name: Demo (homebrew)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Instalar clang e lld
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang lld llvm
+      - name: Gerar a arte e compilar a ROM
+        run: npm run homebrew
+      - name: Comparar com a demo guardada no repositório
+        run: |
+          clang --version | head -1
+          sha256sum public/demo/relevo-demo.gba
+          if git diff --quiet -- public/demo src/profiles/builtin; then
+            echo "Demo reconstruída: igual byte a byte à do repositório." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Demo reconstruída: DIFERENTE da do repositório (outra versão do compilador?)." >> "$GITHUB_STEP_SUMMARY"
+            git diff --stat -- public/demo src/profiles/builtin
+            exit 1
+          fi

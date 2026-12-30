@@ -64,6 +64,25 @@ test.describe('descodificação de vídeo', () => {
     await runFrames(page, 60);
     await page.evaluate(() => window.__relevo.release('left'));
     expect(await compareWithCore(page), 'depois de andar').toMatchObject({ different: 0 });
+
+    // controlo negativo: com a paleta do instantâneo trocada, a comparação tem de dar por isso
+    const broken = await page.evaluate(() => {
+      const { emulator, frame } = window.__relevo.app.debug;
+      const emu = emulator!;
+      emu.setCapturePixels(true);
+      emu.runFrames(1);
+      emu.takeSnapshot();
+      const palette = emu.snapshot.pal;
+      for (let i = 0; i < palette.length; i++) palette[i] = palette[i]! ^ 0x4210;
+      frame.decode(emu.snapshot);
+      const mine = new Uint32Array(240 * 160);
+      frame.compose(mine, { backdrop: true, layers: [1, 1, 1, 1], sprite: () => true });
+      const core = new Uint32Array(emu.pixels.buffer, emu.pixels.byteOffset, 240 * 160);
+      let different = 0;
+      for (let i = 0; i < mine.length; i++) if ((mine[i]! & 0xffffff) !== (core[i]! & 0xffffff)) different++;
+      return different;
+    });
+    expect(broken, 'a comparação deteta uma descodificação errada').toBeGreaterThan(240 * 160 * 0.9);
   });
 
   test('um ecrã em modo bitmap não é reconhecido e fica em 2D', async ({ page }) => {

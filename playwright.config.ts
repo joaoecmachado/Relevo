@@ -8,10 +8,15 @@ import { defineConfig } from '@playwright/test';
  */
 const executablePath = process.env.RELEVO_CHROME || undefined;
 const port = Number(process.env.RELEVO_PORT || 4173);
+/** Segundo servidor: só ficheiros estáticos num subcaminho, como o GitHub Pages. */
+const staticPort = port + 1;
+process.env.RELEVO_STATIC_URL = `http://127.0.0.1:${staticPort}/Relevo/`;
 
 export default defineConfig({
   testDir: 'e2e',
-  timeout: 90_000,
+  // o WebGL corre em software: os testes com 3D são lentos em máquinas pequenas
+  timeout: process.env.CI ? 240_000 : 120_000,
+  retries: process.env.CI ? 1 : 0,
   fullyParallel: false,
   workers: 1,
   reporter: [['list']],
@@ -29,10 +34,18 @@ export default defineConfig({
       ],
     },
   },
-  webServer: {
-    command: `npx vite preview --port ${port} --strictPort`,
-    url: `http://127.0.0.1:${port}`,
-    reuseExistingServer: true,
-    timeout: 60_000,
-  },
+  webServer: [
+    {
+      command: `npx vite preview --port ${port} --strictPort`,
+      url: `http://127.0.0.1:${port}`,
+      reuseExistingServer: true,
+      timeout: 60_000,
+    },
+    {
+      command: `node scripts/static-server.mjs ${staticPort} Relevo`,
+      url: `http://127.0.0.1:${staticPort}/Relevo/`,
+      reuseExistingServer: true,
+      timeout: 60_000,
+    },
+  ],
 });

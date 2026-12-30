@@ -14,3 +14,4 @@ playwright-report/
 *.relevo
 # A única ROM permitida é a demo de primeira parte.
 !public/demo/relevo-demo.gba
+core/.work/

@@ -9,12 +9,24 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** A única ROM usada nos testes: o homebrew de primeira parte do repositório. */
 export const DEMO_ROM = readFileSync(join(here, '..', 'public', 'demo', 'relevo-demo.gba'));
 
+/**
+ * A mesma demo com um byte reservado do cabeçalho alterado: o jogo é igual,
+ * mas o SHA-256 é outro, por isso a app não lhe conhece nenhum perfil.
+ */
+export const UNKNOWN_ROM = (() => {
+  const rom = Uint8Array.from(DEMO_ROM);
+  rom[0xbe] = 7;
+  return rom;
+})();
+
 export type Hooks = {
   app: App;
   ready(): Promise<boolean>;
   openRom(bytes: number[], resume?: boolean): Promise<boolean>;
   exportSave(): Promise<number[]>;
   importSave(bytes: number[], acceptMismatch?: boolean): Promise<string>;
+  perf(): { decode: number; scene: number; draw: number; autoQuality: string; calls?: number; triangles?: number; width?: number; height?: number; quality?: string };
+  profileJson(): { format: string; version: number; rom: { sha256: string }; settings?: Record<string, unknown>; tiles: Record<string, Record<string, unknown>> } | null;
   press(button: string): void;
   release(button: string): void;
   status(): {
@@ -30,8 +42,12 @@ declare global {
   }
 }
 
-/** Abre a app com os ganchos de teste e espera pelo emulador. */
-export async function openApp(page: Page, query = ''): Promise<void> {
+/**
+ * Abre a app com os ganchos de teste e espera pelo emulador. Por omissão fica
+ * na vista 2D, para os testes que não precisam do 3D não o pagarem (nos
+ * testes o WebGL corre em software).
+ */
+export async function openApp(page: Page, query = '&view=2d'): Promise<void> {
   await page.goto(`/?hooks=1&lang=pt${query}`);
   await page.waitForFunction(() => window.__relevo !== undefined);
   await page.evaluate(() => window.__relevo.ready());
@@ -120,4 +136,82 @@ export async function playAndSaveInGame(page: Page): Promise<void> {
   await tap(page, 'down', 4, 8); // "GUARDAR"
   await tap(page, 'a', 4, 20); // grava na SRAM
   await tap(page, 'a', 4, 20); // fecha o aviso
+}
+
+/** Do arranque até ao mapa do jogo, em frames exatos e com a emulação em pausa. */
+export async function enterPlay(page: Page): Promise<void> {
+  await pause(page);
+  await runFrames(page, 30);
+  await tap(page, 'start', 4, 40);
+}
+
+export async function resume(page: Page): Promise<void> {
+  await page.evaluate(() => window.__relevo.app.debug.emulator!.resume());
+}
+
+/** Centro, em píxeis da página, do tile (tx, ty) do ecrã do jogo (30 x 20 tiles). */
+export async function tilePoint(page: Page, tx: number, ty: number): Promise<{ x: number; y: number }> {
+  const box = (await page.locator('#stage').boundingBox())!;
+  return { x: box.x + ((tx * 8 + 4) / 240) * box.width, y: box.y + ((ty * 8 + 4) / 160) * box.height };
+}
+
+/**
+ * Compara duas capturas PNG do mesmo tamanho: devolve a fração de píxeis que
+ * diferem a sério e quantas cores distintas tem a segunda.
+ */
+export async function comparePng(page: Page, a: Buffer, b: Buffer): Promise<{ changed: number; colors: number }> {
+  return page.evaluate(
+    async ([a64, b64]) => {
+      const load = async (b64: string) => {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const ctx = canvas.getContext('2d')!;
+        ctx.drawImage(bitmap, 0, 0);
+        return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+      };
+      const ia = await load(a64);
+      const ib = await load(b64);
+      if (ia.width !== ib.width || ia.height !== ib.height) return { changed: 1, colors: 0 };
+      let changed = 0;
+      const colors = new Set<number>();
+      for (let i = 0; i < ia.data.length; i += 4) {
+        const d = Math.abs(ia.data[i]! - ib.data[i]!) + Math.abs(ia.data[i + 1]! - ib.data[i + 1]!) + Math.abs(ia.data[i + 2]! - ib.data[i + 2]!);
+        if (d > 48) changed++;
+        colors.add((ib.data[i]! << 16) | (ib.data[i + 1]! << 8) | ib.data[i + 2]!);
+      }
+      return { changed: changed / (ia.data.length / 4), colors: colors.size };
+    },
+    [a.toString('base64'), b.toString('base64')] as const,
+  );
+}
+
+/**
+ * Posição do jogador no mapa da demo, lida da memória de vídeo: o sprite 1
+ * (posição no ecrã) mais o deslocamento do fundo 2 (a câmara).
+ */
+export async function playerPosition(page: Page): Promise<{ x: number; y: number }> {
+  return page.evaluate(() => {
+    const emulator = window.__relevo.app.debug.emulator!;
+    emulator.takeSnapshotNow();
+    const s = emulator.snapshot;
+    const x = s.oam[4 + 1]! & 0x1ff;
+    const y = s.oam[4]! & 0xff;
+    return { x: (x + s.io[0x18 >> 1]!) & 0x1ff, y: (y + s.io[0x1a >> 1]!) & 0x1ff };
+  });
+}
+
+/** Pausa, reinicia o jogo e deixa-o no frame zero: a partir daqui tudo é frame a frame. */
+export async function restartPaused(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const emulator = window.__relevo.app.debug.emulator!;
+    emulator.pause();
+    emulator.reset();
+  });
+  await page.waitForFunction(() => window.__relevo.app.debug.emulator!.frameCounter() === 0);
+}
+
+/** Espera que a página desenhe (e leia os comandos) pelo menos mais uma vez. */
+export async function nextTick(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }

@@ -47,8 +47,8 @@ export function installKeyboard(handlers: KeyboardHandlers): void {
     if (isTyping(ev.target)) return;
     const active = handlers.gameActive();
 
-    if (ev.code === 'Tab' && active) {
-      ev.preventDefault();
+    // V de "vista". O Tab fica para o que sempre fez: mudar o foco entre controlos.
+    if (ev.code === 'KeyV' && active) {
       if (!ev.repeat) handlers.toggleView();
       return;
     }
