@@ -13,7 +13,7 @@ import type { PaddedRegion } from './region';
 import { furnitureModel } from './furniture';
 import type { FurnitureModel } from './furniture';
 import { surfaceOf } from './games';
-import { FLAT, MASS, OBJECT, StampImage, WATER } from './shapes';
+import { FLAT, LEDGE, MASS, OBJECT, StampImage, WATER } from './shapes';
 import type { Shapes, Stamp } from './shapes';
 import { LAYER_NORMAL } from './tileset';
 
@@ -163,13 +163,15 @@ export interface Outcome {
   terrain: number[];
   /** Dentro de casa: colunas em que não se leu parede, por razão e altura em células. */
   refused: Record<string, number>;
+  /** Divisórias: alturas medidas, e em quantos píxeis de largura cada uma. */
+  rises: Record<string, number>;
   /**
    * O que ficou por explicar: os metatiles sólidos que mais vezes não deram
    * objeto nenhum. De cada um: número, células, quantas cores tem, quantos dos
    * quatro cantos usam tiles de chão, quantos píxeis se tomaram por objeto e
-   * quantos tem na camada de cima.
+   * quantos tem na camada de cima, e o tipo que o jogo lhe dá.
    */
-  doubts: [number, number, number, number, number, number][];
+  doubts: [number, number, number, number, number, number, number][];
 }
 
 export interface Inspection {
@@ -302,7 +304,7 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
       if (inside(x, top) && !free(i) && !art.isVoid(id(i)) && shapes.kind[i] !== MASS) findings.push({ fault: 'wall-gap', x: x + x0, y: top + y0, size: 1, ids: [id(i)] });
     }
   }
-  const outcome: Outcome = { wall: 0, furnished: 0, object: 0, mass: 0, water: 0, bare: 0, heights: {}, inset: shapes.inset, strips: shapes.strips, terrain: [], refused: shapes.refused, doubts: [] };
+  const outcome: Outcome = { wall: 0, furnished: 0, object: 0, mass: 0, water: 0, bare: 0, heights: {}, inset: shapes.inset, strips: shapes.strips, terrain: [], refused: shapes.refused, rises: shapes.rises, doubts: [] };
   const terrain = new Set<number>();
   const unexplained = new Map<number, number>();
   for (let i = 0; i < w * h; i++) {
@@ -314,7 +316,7 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
       terrain.add(id(i));
     }
     else if (shapes.kind[i] === WATER) outcome.water++;
-    else if (shapes.kind[i] === OBJECT) outcome.object++;
+    else if (shapes.kind[i] === OBJECT || shapes.kind[i] === LEDGE) outcome.object++;
     else {
       outcome.bare++;
       unexplained.set(id(i), (unexplained.get(id(i)) ?? 0) + 1);
@@ -324,7 +326,7 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
     .filter(([, n]) => n >= 3)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 8)
-    .map(([m, n]) => [m, n, art.colours(m), [0, 1, 2, 3].filter((q) => art.isGround(m, q)).length, art.mask(m).reduce((c, v) => c + v, 0), art.topCount(m)]);
+    .map(([m, n]) => [m, n, art.colours(m), [0, 1, 2, 3].filter((q) => art.isGround(m, q)).length, art.mask(m).reduce((c, v) => c + v, 0), art.topCount(m), art.table.behavior[m]!]);
   if (indoor && outcome.mass) {
     const i = shapes.kind.findIndex((k, j) => k === MASS && own[j] === 1 && inside(j % w, Math.floor(j / w)));
     if (i >= 0) findings.push({ fault: 'lump', x: (i % w) + x0, y: Math.floor(i / w) + y0, size: outcome.mass, ids: [...terrain].sort((a, b) => a - b).slice(0, 12) });

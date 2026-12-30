@@ -636,9 +636,7 @@ coisas que ninguém tinha visto:
   riscas) no sítio onde ele devia estar. Uma sombra também muda essas cores, mas
   só para mais escuro.
 - **O enchimento à volta de uma sala nem sempre é preto.** Um metatile quase liso,
-  que nunca se pisa e que chega à borda do mapa, conta como vazio. É a
-  explicação mais provável para sete andares iguais não terem parede nenhuma
-  (vazio e parede juntos dão uma coluna alta demais); o próximo relatório diz.
+  que nunca se pisa e que chega à borda do mapa, conta como vazio.
 - **O pé de uma árvore é dela** mesmo que noutros sítios do mapa essa árvore tenha
   outra por baixo.
 - **Uma casa acaba onde deixa de ocupar chão**, mesmo que uma copa lhe toque.
@@ -651,6 +649,35 @@ coisas que ninguém tinha visto:
 
 O homebrew ganhou uma quinta sala, os escritórios, com divisórias da cor do chão e
 um enchimento que não é preto. Não tem porta: abre-se pela verificação.
+
+### O quarto relatório
+
+As regras da terceira volta funcionaram num jogo a sério: terreno dentro de casa de
+4661 para 198 células, nada sólido deitado no chão (eram 39 casos), 204 mapas sem nada
+a apontar (eram 169). O que faltava, por ordem de importância:
+
+- **Outro erro meu, da volta anterior: divisórias iguais à parede do fundo.** Os
+  metatiles da parede lisa passam a contar como fundo, e se uma divisória usa os
+  mesmos ficava pintada no chão. Agora o que uma divisória usa não passa a ser
+  papel, e é a célula da parede que se marca como parede.
+- **Alturas diferentes na mesma sala** (de 8 a 36 píxeis). Cada grupo media a sua.
+  Agora decide a sala toda, pela altura que se vê em mais largura, e uma peça a que
+  só se vê o cimo não vota.
+- **Buracos na parede atrás do que lhe está encostado.** Uma coluna com um armário
+  ou uma divisória que continua para baixo era alta demais para ser parede. Fica
+  com a altura das do lado, e o resto é o móvel.
+- **Paredes feitas dos tiles do chão** não eram paredes. É por isto que sete
+  andares iguais não a tinham; a explicação que aqui estava antes (o enchimento) não
+  era a certa.
+- **Terreno dentro de casa nunca**: só lá chegava por uma saída esquecida, a das
+  peças compridas e estreitas.
+- **Pedras iguais pegadas umas às outras** davam um bloco com quatro células de
+  altura, e peças de rocha muito largas davam uma bola. As primeiras separam-se
+  quando cada uma se fecha em si; as segundas, se ocupam todo o chão que têm
+  desenhado, são baixas.
+- **Árvores partidas em três** (copa e dois pedaços do pé) em cidades onde o tronco
+  tem a cor do caminho. Voltaram a ser uma, mas o tronco continua a faltar no
+  desenho.
 
 ### Porque não se usou um dos projetos que já existem
 
@@ -708,7 +735,7 @@ Sem rodeios.
 
 - **O efeito das regras de `scenery.ts` num jogo a sério.** Vieram do relatório
   de um, mas só foram postas à prova na bancada e na vila. As da terceira volta
-  (divisórias, paredes da cor do chão, enchimento, matas cortadas) esperam pelo
+  foram confirmadas por números, não por imagens; as da quarta esperam pelo
   relatório seguinte. Só se verificou um dos cinco jogos.
 - **Os móveis num jogo a sério**, depois da mudança. A oficina do homebrew
   copia os casos vistos numa captura, mas foi desenhada por quem escreveu as

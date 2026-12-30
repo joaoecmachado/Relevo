@@ -103,6 +103,8 @@ export interface Shapes {
   strips: number[][];
   /** Colunas da sala em que não se leu parede, por razão e altura. */
   refused: Record<string, number>;
+  /** Alturas que se mediram nas divisórias, e em quantos píxeis de largura cada uma. */
+  rises: Record<string, number>;
   /** Células com alguma coisa alta em cima (para o escurecido junto à base). */
   tall: Uint8Array;
   levelHeight: number;
@@ -154,6 +156,7 @@ export function analyze(region: Region, art: MetatileArt): Shapes {
     else {
       if (s === 'grass') kind[i] = GRASS;
       if (solid[i] && waterTiles.size && s !== 'door' && art.tilesOf(m).some((t) => waterTiles.has(t))) continue;
+      if (read?.plain[i]) continue;
       if (read?.furnished[i]) object[i] = 1;
       else if (solid[i]) object[i] = count(art.mask(m)) > 6 ? 1 : 0;
       else if (art.table.layer[m] === LAYER_NORMAL && art.topCount(m) > 6) object[i] = 2; // passa por cima
@@ -177,13 +180,14 @@ export function analyze(region: Region, art: MetatileArt): Shapes {
       object[i] = 0;
     }
   }
-  const placements = new Placer(region, art, look, id, solid, surface, object, wall, kind, tall, read, rock, houses, network).run();
+  const placer = new Placer(region, art, look, id, solid, surface, object, wall, kind, tall, read, rock, houses, network);
+  const placements = placer.run();
   for (let i = 0; i < n; i++) if (wall[i]) tall[i] = 1;
 
   const floor = new Int16Array(n).fill(-1);
   fillFloor(region, id, kind, art, floor);
   const { heights, levelHeight } = buildHeights(region, solid, surface, kind);
-  return { kind, heights, floor, placements, walls, wall, paper: read?.paper ?? new Map(), inset: read?.inset ?? 0, strips: read?.strips ?? [], refused: read?.refused ?? {}, tall, levelHeight };
+  return { kind, heights, floor, placements, walls, wall, paper: read?.paper ?? new Map(), inset: read?.inset ?? 0, strips: read?.strips ?? [], refused: read?.refused ?? {}, rises: placer.rises, tall, levelHeight };
 }
 
 function count(mask: Uint8Array): number {
@@ -227,6 +231,7 @@ class Placer {
   private readonly known = new Map<string, Known>();
   private readonly deferred: { group: Group; rows: Int16Array[] }[] = [];
   private readonly mixed: Group[] = [];
+  readonly rises: Record<string, number> = {};
 
   constructor(
     private readonly region: Region,
@@ -276,14 +281,12 @@ class Placer {
     const free = (g: Group) => !g.cells.every((i) => this.wall[i] && !this.backdrop?.furnished[i]);
     const inner = groups.filter((g) => free(g) && (g.cells.some((i) => strip[i]) || solids(g) > MAX_FURNITURE));
     if (!inner.length) return groups;
-    // a altura vê-se nas que correm para os lados; as outras ficam com a mais vista na sala
-    const measured = new Map<Group, number>();
+    // a altura vê-se nas que correm para os lados, e é a mesma em toda a sala: a mais vista
     const votes = new Map<number, number>();
     const pieces = new Set<number>();
     const measure = (g: Group) => {
       const { rise, width, ids } = partitionHeight(new StampImage(this.partitionStamp(g, 0), this.art), thick);
       if (!rise) return;
-      measured.set(g, rise);
       votes.set(rise, (votes.get(rise) ?? 0) + width);
       if (g.cells.some((i) => strip[i])) for (const m of ids) pieces.add(m);
     };
@@ -294,10 +297,11 @@ class Placer {
       inner.push(g);
       measure(g);
     }
+    for (const [rise, width] of votes) this.rises[rise] = width;
     const [usual] = [...votes].sort((a, b) => b[1] - a[1])[0] ?? [0];
     // uma vedação sozinha, sem nada que lhe diga a altura, trata-se como as outras peças
     const done = new Set(inner.filter((g) => usual || solids(g) > MAX_FURNITURE));
-    for (const g of done) this.emit(this.partitionStamp(g, measured.get(g) ?? (usual || 16)), g.x0, g.y1, g.cells);
+    for (const g of done) this.emit(this.partitionStamp(g, usual || 16), g.x0, g.y1, g.cells);
     return groups.filter((g) => !done.has(g));
   }
   private partitionStamp(group: Group, rise: number): Stamp {
@@ -333,7 +337,8 @@ class Placer {
           const own = (above.get(b)?.get(-1) ?? 0) >= 3 && (above.get(b)?.get(a) ?? 0) >= (above.get(b)?.get(-1) ?? 0) * 0.8;
           const loose = this.solid[i] === 1 && alone(below, a, b) && !own;
           const upright = this.backdrop?.furnished[i] && this.backdrop.furnished[i + w];
-          if (upright || this.joined(a, b, true, loose)) parent[find(i)] = find(i + w);
+          // e um pé estreito, meio escondido por ter cores do chão, ainda lhe toca
+          if (upright || this.joined(a, b, true, loose) || (own && !this.region.indoor && (this.edge(a, b, true) & 255) >= 4)) parent[find(i)] = find(i + w);
         }
       }
     }
@@ -432,6 +437,7 @@ class Placer {
         return;
       }
     }
+    if (!door && this.placeAlike(group)) return;
     if (!door && gw >= 4) {
       const parts = this.splitColumns(group, gw);
       if (parts) {
@@ -834,8 +840,24 @@ class Placer {
     const gw = rows[0]!.length;
     if (this.placeLane(group, gw, rows.length) || this.placeRepeated(group, rows, gw)) return;
     // sem nada conhecido, uma coluna alta fica como sebe: nunca como uma torre
-    if (rows.length >= TOWER || this.isMass(group, gw, rows.length)) this.massOf(group);
+    if (!this.region.indoor && (rows.length >= TOWER || this.isMass(group, gw, rows.length))) this.massOf(group);
     else this.placeOne(group, rows, gw, rows.length, false);
+  }
+
+  /** A mesma pedra repetida em várias células pegadas: cada uma fecha-se em si, dos quatro lados. */
+  private placeAlike(group: Group): boolean {
+    const m = this.id[group.cells[0]!]!;
+    if (this.region.indoor || group.cells.length < 2 || !group.cells.every((i) => this.id[i] === m && this.solid[i])) return false;
+    const mask = this.art.mask(m);
+    const across = (y: number) => count(mask.subarray(y * CELL, y * CELL + CELL));
+    const along = (x: number) => Array.from({ length: CELL }, (_, y) => mask[y * CELL + x]!).reduce((a, b) => a + b, 0);
+    const each = Array.from({ length: CELL }, (_, k) => k);
+    const closed = (size: (k: number) => number) => Math.max(size(0), size(CELL - 1)) <= Math.max(...each.map(size)) * 0.75;
+    if (!closed(across) || !closed(along)) return false;
+    const single = this.stampOf([Int16Array.of(m)], 1, 1, false);
+    if (single.kind !== 'round') return false;
+    for (const i of group.cells) this.emit(single, i % this.region.w, Math.floor(i / this.region.w), [i]);
+    return true;
   }
 
   /** Uma só célula de largura e três ou mais seguidas a ocupar chão: é uma coisa comprida, não um poste. */
@@ -920,7 +942,8 @@ class Placer {
     if (indoor) {
       if (stamp.form === 'small' && pw <= 18) return 'round';
       // uma planta, uma estátua, uma jarra: estreita, alta e com recortes
-      return !stamp.form && fill <= 0.8 && pw < 34 && ph > 20 && ph > pw * 1.1 ? 'plant' : 'furniture';
+      const upright = !stamp.form && stamp.solidRows - stamp.wallRows <= 2;
+      return upright && fill <= 0.8 && pw < 34 && ph > 20 && ph > pw * 1.1 ? 'plant' : 'furniture';
     }
     if (stamp.door || (pw >= 40 && fill >= 0.8)) return 'box';
     if (ph <= 20) {
@@ -930,6 +953,8 @@ class Placer {
       return fill > 0.96 && pw >= 15 ? 'furniture' : 'round';
     }
     if (pw >= 56 && fill < 0.6) return 'thin';
+    // mais largo do que uma árvore e a ocupar todo o chão que tem desenhado: é baixo
+    if (pw >= 56 && stamp.solidRows === stamp.h) return 'furniture';
     return fill > 0.94 ? 'box' : 'round';
   }
 }

@@ -26,6 +26,8 @@ export interface Walls {
   strips: number[][];
   /** Para a verificação: colunas que não se leram como parede, por razão, e as alturas que tinham. */
   refused: Record<string, number>;
+  /** 1 nas células de parede lisa cujo desenho também se usa em divisórias: ali não são objeto. */
+  plain: Uint8Array;
 }
 
 /**
@@ -156,7 +158,9 @@ export function readWalls(region: Region, id: Int16Array, solid: Uint8Array, art
   const { w, h } = region;
   const columns: WallColumn[] = [];
   const refused: Record<string, number> = {};
-  const isWall = (i: number) => id[i]! >= 0 && solid[i] === 1 && !art.allGround(id[i]!) && !art.isVoid(id[i]!);
+  // uma parede pode ser feita dos mesmos tiles que o chão: o que conta é não se parecer com ele
+  const isWall = (i: number) => id[i]! >= 0 && solid[i] === 1 && !art.isVoid(id[i]!) && (!art.allGround(id[i]!) || art.isOpaque(id[i]!));
+  const long: { x: number; from: number; to: number; open: boolean }[] = [];
   for (let x = 0; x < w; x++) {
     for (let y = 0; y < h; y++) {
       if (!isWall(y * w + x)) continue;
@@ -165,19 +169,37 @@ export function readWalls(region: Region, id: Int16Array, solid: Uint8Array, art
       // a sala tem de continuar por baixo; paredes altas demais são outra coisa
       const open = y < h && id[y * w + x]! >= 0 && !art.isVoid(id[y * w + x]!);
       if (open && y - from <= 4) columns.push({ x, from, to: y });
-      else {
-        const why = `${open ? 'tall' : 'shut'} ${y - from}`;
-        refused[why] = (refused[why] ?? 0) + 1;
-      }
+      else long.push({ x, from, to: y, open });
       break;
     }
   }
-  const walls: Walls = { columns, paper: new Map(), furnished: new Uint8Array(w * h), inset: 0, strips: [], refused };
+  // onde um móvel ou uma divisória continua a parede para baixo, a parede acaba onde acaba a do lado
+  const read = columns.length;
+  for (const c of long) {
+    const near = columns.slice(0, read).filter((o) => o.from === c.from && Math.abs(o.x - c.x) <= 3 && o.to < c.to);
+    const beside = near.some((o) => o.x < c.x) && near.some((o) => o.x > c.x);
+    if (near.length < 2 || (!beside && !c.open)) {
+      const why = `${c.open ? 'tall' : 'shut'} ${c.to - c.from}`;
+      refused[why] = (refused[why] ?? 0) + 1;
+      continue;
+    }
+    const feet = near.map((o) => o.to).sort((a, b) => a - b);
+    columns.push({ x: c.x, from: c.from, to: feet[feet.length >> 1]! });
+  }
+  columns.sort((a, b) => a.x - b.x);
+  const walls: Walls = { columns, paper: new Map(), furnished: new Uint8Array(w * h), inset: 0, strips: [], refused, plain: new Uint8Array(w * h) };
   // tiles de coisas sólidas soltas na sala: se a parede também os tem, são móveis encostados a ela
   const inWall = new Uint8Array(w * h);
   for (const c of columns) for (let y = c.from; y < c.to; y++) inWall[y * w + c.x] = 1;
   const loose = new Set<number>();
+  // e as divisórias têm os seus metatiles, que não passam a ser papel por a parede também os ter
+  const shared = new Set<number>();
+  const kept = new Set<number>();
   for (let i = 0; i < w * h; i++) {
+    if (network.joined[i] && !inWall[i] && solid[i]) {
+      shared.add(id[i]!);
+      for (const t of art.allTiles(id[i]!)) if (!art.groundTiles.has(t)) kept.add(t);
+    }
     // uma divisória é da mesma tinta que a parede: não prova que lá haja um móvel
     if (inWall[i] || network.joined[i] || !solid[i] || id[i]! < 0 || art.isVoid(id[i]!)) continue;
     for (const t of art.allTiles(id[i]!)) if (!art.groundTiles.has(t)) loose.add(t);
@@ -186,15 +208,27 @@ export function readWalls(region: Region, id: Int16Array, solid: Uint8Array, art
   for (let a = 0; a < columns.length; ) {
     let b = a + 1;
     while (b < columns.length && columns[b]!.x === columns[b - 1]!.x + 1 && columns[b]!.from === columns[a]!.from) b++;
-    furnish(walls, columns.slice(a, b), w, id, art, loose);
+    furnish(walls, columns.slice(a, b), w, id, solid, art, loose, network);
     a = b;
   }
   // o papel de parede passa a contar como fundo: o que está à frente é que é objeto
-  for (const c of columns) for (let y = c.from; y < c.to; y++) if (!walls.furnished[y * w + c.x]) art.addPaper(id[y * w + c.x]!, loose);
+  for (const t of loose) kept.add(t);
+  for (const c of columns) {
+    for (let y = c.from; y < c.to; y++) {
+      const i = y * w + c.x;
+      if (walls.furnished[i]) continue;
+      if (network.thick) {
+        // a copa de uma planta que passa por cima da parede continua a ser da planta
+        if (art.topCount(id[i]!) <= 6) walls.plain[i] = 1;
+        else if (!shared.has(id[i]!)) art.setMask(id[i]!, art.top(id[i]!).map((c) => (c ? 1 : 0)));
+      }
+      if (!shared.has(id[i]!)) art.addPaper(id[i]!, kept);
+    }
+  }
   return walls;
 }
 
-function furnish(walls: Walls, room: WallColumn[], w: number, id: Int16Array, art: MetatileArt, loose: Set<number>): void {
+function furnish(walls: Walls, room: WallColumn[], w: number, id: Int16Array, solid: Uint8Array, art: MetatileArt, loose: Set<number>, network: Network): void {
   if (room.length < 4) return;
   const family = art.table.game.family;
   // até onde vai a parede: a menor altura que não seja só a de uma porta
@@ -222,7 +256,9 @@ function furnish(walls: Walls, room: WallColumn[], w: number, id: Int16Array, ar
   for (const c of room) for (const t of new Set(art.allTiles(at(c, c.to - 1)))) spread.set(t, (spread.get(t) ?? 0) + 1);
   /** O pé da parede tem o mesmo desenho que um móvel solto na sala? */
   const shared = (c: WallColumn) => new Set(art.allTiles(at(c, c.to - 1)).filter((t) => loose.has(t) && spread.get(t)! <= room.length / 2)).size >= 2;
-  const front = (c: WallColumn) => formOf(family, behavior(c)) === 'front' || shared(c);
+  /** Uma divisória que nasce na parede: por trás dela a parede é lisa. */
+  const born = (c: WallColumn) => network.strip[c.to * w + c.x] === 1 && network.joined[(c.to - 1) * w + c.x] === 1;
+  const front = (c: WallColumn) => formOf(family, behavior(c)) === 'front' || shared(c) || born(c);
   const reach = room.filter((c) => c.to === foot);
   // o rodapé acaba antes do que está à frente dele: a parede lisa é a que deixa ver mais chão
   const floor = Math.max(...reach.map((c) => (front(c) || passage(c) ? 0 : strip(c))));
@@ -333,5 +369,5 @@ function furnish(walls: Walls, room: WallColumn[], w: number, id: Int16Array, ar
     });
   }
   // se o móvel está à frente da parede já tem fundo; se está dentro dela, a parede recua
-  if (inside && busy.some((c) => walls.furnished[(foot - 1) * w + c.x] && !walls.furnished[foot * w + c.x])) walls.inset = INSET;
+  if (inside && busy.some((c) => walls.furnished[(foot - 1) * w + c.x] && !walls.furnished[foot * w + c.x] && !solid[foot * w + c.x])) walls.inset = INSET;
 }

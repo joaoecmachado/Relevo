@@ -119,7 +119,7 @@ export function partitionHeight(image: StampImage, thick: number): { rise: numbe
     [last, since] = [length, x];
   }
   count(image.right);
-  const least = (thick || 8) + 8;
+  const least = (thick || 8) + 10;
   const [best] = [...votes].filter(([l]) => l >= least && l <= CELL * 3.5).sort((a, b) => b[1] - a[1]);
   if (!best) return { rise: 0, width: 0, ids };
   const { stamp } = image;
@@ -131,7 +131,7 @@ export function partitionHeight(image: StampImage, thick: number): { rise: numbe
       for (let y = run.top; y < run.foot + CELL - 1; y += CELL) ids.add(stamp.ids[Math.floor(Math.min(y, run.foot - 1) / CELL) * stamp.w + Math.floor(x / CELL)]!);
     }
   }
-  return { rise: Math.min(36, best[0] - (thick || 8)), width: best[1], ids };
+  return { rise: Math.min(40, best[0] - (thick || 8)), width: best[1], ids };
 }
 
 /** Altura do tampo num ponto do desenho, e até onde ele vai para trás e para a frente. */

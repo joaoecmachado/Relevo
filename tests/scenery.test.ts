@@ -342,3 +342,105 @@ describe('terceira volta', () => {
     expect(kinds(s)).toEqual({ 'box 6x4': 1 });
   });
 });
+
+/** O quarto relatório: paredes e divisórias feitas das mesmas peças. */
+describe('quarta volta', () => {
+  const floor = () => {
+    const scene = new Scene(26, 22, true);
+    scene.hall(1, 1, 24, 20, 2);
+    scene.same(1, 1, 24, 2);
+    scene.across(4, 9, 8);
+    scene.across(15, 9, 7);
+    scene.down(12, 6, 4);
+    scene.down(8, 12, 5);
+    return scene;
+  };
+  const shape = (s: ReturnType<Scene['study']>) => ({
+    walls: s.shapes.walls.map((c) => c.to - c.from),
+    rises: [...new Set(s.shapes.placements.map((p) => p.stamp.rise))],
+  });
+
+  it('divisórias iguais à parede do fundo não ficam pintadas no chão', () => {
+    const s = floor().study();
+    expect(shape(s)).toEqual({ walls: new Array(24).fill(2), rises: [21] });
+    for (const x of [5, 10, 16, 21]) expect(s.shapes.kind[9 * 26 + x], `coluna ${x}`).toBe(OBJECT);
+    expect(faults(s)).toEqual([]);
+  });
+
+  it('a parede continua por trás do que lhe está encostado', () => {
+    const scene = floor();
+    // uma divisória que nasce na parede, e um armário que desce dela três células
+    scene.down(6, 1, 7, scene.ground);
+    scene.paint(scene.ground, 18 * 16, 2 * 16, 32, 64, (i, j) => (i === 0 || i === 31 || j === 0 || j === 63 || j === 40 ? 14 : j < 40 ? 12 : 9));
+    scene.block(18, 2, 2, 4);
+    const s = scene.study();
+    expect(shape(s).walls).toEqual(new Array(24).fill(2));
+    expect(s.shapes.placements.some((p) => p.x <= 6 && p.x + p.stamp.w > 6 && p.y === 7)).toBe(true);
+    expect(s.shapes.placements.some((p) => p.x === 18 && p.y === 5)).toBe(true);
+    expect(faults(s).filter((f) => !f.startsWith('guess'))).toEqual([]);
+  });
+
+  it('a mesma sala tem as divisórias todas da mesma altura', () => {
+    const scene = floor();
+    // um canto a que só se vê o cimo, e uma peça de uma célula de fundo
+    scene.paint(scene.over, 16 * 16, 14 * 16, 48, 16, (_, j) => (j === 0 || j === 15 ? 14 : 13));
+    scene.block(16, 14, 3, 1);
+    scene.down(19, 13, 4);
+    const s = scene.study();
+    expect(shape(s).rises.filter(Boolean)).toEqual([21]);
+  });
+
+  it('dentro de casa não há terreno, por mais comprida que a peça seja', () => {
+    const scene = new Scene(14, 20, true);
+    scene.hall(1, 1, 12, 18, 2);
+    scene.paint(scene.over, 5 * 16, 6 * 16, 48, 9 * 16, (i, j) => (i === 0 || i === 47 || j === 0 || j === 143 || (j % 23 === 5 && i > 20) ? 14 : (i * 3 + j * 7) % 31 < 9 ? 12 : 9));
+    scene.block(5, 6, 3, 9);
+    const s = scene.study();
+    expect(Array.from(s.shapes.kind).filter((k) => k === MASS)).toHaveLength(0);
+    expect(s.shapes.placements.every((p) => buildStamp(p.stamp, s.art, palette).height < 24)).toBe(true);
+  });
+
+  it('uma planta em frente a uma parede dessas não perde a copa', () => {
+    const scene = floor();
+    scene.paint(scene.over, 22 * 16, 2 * 16 + 2, 16, 30, (i, j) => (j > 20 ? (i > 3 && i < 12 ? 8 : 0) : Math.hypot(i - 7.5, (j - 10) * 0.75) < 7.8 ? ((i + j) % 5 === 0 ? 5 : 6) : 0));
+    scene.block(22, 3, 1, 1);
+    const s = scene.study();
+    const plant = s.shapes.placements.find((p) => p.x === 22 && p.y === 3)!;
+    expect(plant.stamp.h).toBe(2);
+    expect(shape(s).walls).toEqual(new Array(24).fill(2));
+  });
+
+  it('o pé de uma árvore com o tronco da cor do caminho ainda é dela', () => {
+    const scene = new Scene(24, 22);
+    // um caminho da cor do tronco
+    scene.paint(scene.ground, 0, 18 * 16, 24 * 16, 32, (i, j) => (((i * 5 + j * 3) % 7) < 3 ? 8 : 15));
+    for (const x of [2, 6, 10, 14, 18]) {
+      for (const y of [2, 8, 13]) {
+        scene.tree(x, y);
+        // do pé só ficam as saias dos dois lados: meia célula à esquerda e quase meia à direita
+        scene.paint(scene.ground, x * 16, y * 16 + 32, 32, 16, (i, j) => (j < 14 && (i < 8 || (i > 23 && i < 31)) ? ((i + j) % 5 === 0 ? 5 : 6) : j < 14 ? 8 : 1));
+      }
+    }
+    const s = scene.study();
+    expect(kinds(s)).toEqual({ 'round 2x3': 15 });
+    expect(faults(s)).toEqual([]);
+  });
+
+  it('um monte de pedras iguais são pedras, lado a lado ou umas atrás das outras', () => {
+    const scene = new Scene(16, 14);
+    for (const [x, y] of [[5, 4], [6, 4], [5, 5], [6, 5], [6, 6], [6, 7]] as const) {
+      scene.paint(scene.ground, x * 16, y * 16, 16, 16, (i, j) => (Math.hypot((i - 7.5) / 8.6, (j - 7.5) / 8.6) < 1 ? ((i + j) % 4 === 0 ? 11 : 10) : 0));
+      scene.block(x, y, 1, 1);
+    }
+    const s = scene.study();
+    expect(kinds(s)).toEqual({ 'round 1x1': 6 });
+  });
+
+  it('uma peça de rocha muito larga não é uma bola', () => {
+    const scene = new Scene(20, 14);
+    scene.paint(scene.over, 4 * 16, 4 * 16, 112, 48, (i, j) => (i + j < 26 || i - j > 85 || (i > 34 && i < 78 && j < 16) ? 0 : (i * 5 + j * 3) % 17 < 4 ? 11 : j > 34 ? 10 : 9));
+    scene.block(4, 4, 7, 3);
+    const s = scene.study();
+    expect(s.shapes.placements.every((p) => p.stamp.kind !== 'round' && buildStamp(p.stamp, s.art, palette).height < 24)).toBe(true);
+  });
+});

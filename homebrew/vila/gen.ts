@@ -572,7 +572,7 @@ const office = newMap('escritorios', OFFICE_W, OFFICE_H);
   for (let y = 0; y < OFFICE_H * 16; y++) for (let x = 0; x < OFFICE_W * 16; x++) {
     const j = y - Y0 * 16;
     if (x < X0 * 16 || x >= X1 * 16 || j < 0 || y >= Y1 * 16) g.set(x, y, B, 5); // fora da sala: uma cor só
-    else if (j < 48) g.set(x, y, B, j < 2 || j === 43 ? 1 : j < 8 ? 3 : j > 43 ? (j > 46 ? 3 : 4) : j > 36 ? 13 : 2);
+    else if (j < 48) g.set(x, y, B, j === 0 || j === 7 || j === 47 ? 1 : j < 7 ? 3 : j > 43 ? 13 : 2); // as mesmas peças das divisórias
     else g.set(x, y, B, x % 16 === 0 || y % 16 === 0 ? 4 : (x + y) % 16 === 5 ? 3 : 2);
   }
   for (let y = 0; y < OFFICE_H; y++) for (let x = 0; x < OFFICE_W; x++) if (x < X0 || x >= X1 || y < Y0 + 3 || y >= Y1) solid(x, y);
@@ -592,7 +592,7 @@ const office = newMap('escritorios', OFFICE_W, OFFICE_H);
     solid(x, y, 1, h);
   };
   across(2, 10, 5), across(9, 10, 6), across(17, 10, 5);
-  down(8, 5, 5), down(15, 5, 5);
+  down(8, 2, 8), down(15, 2, 8);
   across(5, 15, 4), down(9, 13, 3);
   across(14, 14, 3), across(17, 17, 4), down(17, 14, 3);
   // uma secretária em cada gabinete

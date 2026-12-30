@@ -154,9 +154,14 @@ export class Scene {
     this.paint(this.ground, x * 16, Y - 16, w * 16, 16, (_, j) => (j > 13 ? 8 : 1));
     this.block(x, y, w, 1);
   }
+  /** Parede do fundo feita das mesmas peças que as divisórias: 8 linhas de cimo e o resto de frente. */
+  same(x: number, y: number, w: number, h: number): void {
+    this.paint(this.ground, x * 16, y * 16, w * 16, h * 16, (_, j) => (j === 0 || j === 7 ? 14 : j < 7 ? 13 : j > h * 16 - 3 ? 8 : 1));
+    this.block(x, y, w, h);
+  }
   /** Divisória a correr para norte: uma faixa de 8 píxeis, vista de topo. */
-  down(x: number, y: number, h: number): void {
-    this.paint(this.over, x * 16, y * 16, 8, h * 16, (i) => (i === 0 || i === 7 ? 14 : 13));
+  down(x: number, y: number, h: number, layer = this.over): void {
+    this.paint(layer, x * 16, y * 16, 8, h * 16, (i) => (i === 0 || i === 7 ? 14 : 13));
     this.block(x, y, 1, h);
   }
   shelf(x: number, y: number, w: number, layer = this.over): void {
