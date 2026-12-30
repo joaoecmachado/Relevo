@@ -50,14 +50,17 @@ docker run --rm -v "$PWD":/src -w /src emscripten/emsdk:3.1.52 bash -c \
 ```
 
 ou, com o Emscripten 3.1.52 já no `PATH`, `bash core/build.sh`. O guião
-descarrega o código do commit acima (com verificação do SHA-256 do arquivo, ou
-por `git` se o arquivo tiver mudado), aplica o patch, compila e copia o
-resultado para `public/core/`.
+obtém o código do commit acima (por `git`, pelo hash do commit; ou pelo
+arquivo do commit, com verificação do SHA-256, onde não houver acesso por
+`git`), aplica o patch, compila e copia o resultado para `public/core/`.
+
+### O que está no repositório e o que se obtém ao reconstruir
 
 O binário guardado no repositório foi compilado com o Emscripten 3.1.52
 montado a partir do código-fonte, o LLVM 18.1.3 do Ubuntu 24.04 e o Binaryen
-116. Nesse ambiente a compilação é reprodutível: correr o guião numa pasta
-limpa dá ficheiros iguais byte a byte.
+116 (o ambiente onde o Relevo foi desenvolvido não tinha acesso ao emsdk).
+Nesse ambiente a compilação é reprodutível: correr o guião numa pasta limpa
+dá ficheiros iguais byte a byte.
 
 ```
 3c1b549172fbaa7b513f7de751f935b52786a8e250773ca8f98a9384a1a7179c  mgba.js
@@ -65,10 +68,12 @@ limpa dá ficheiros iguais byte a byte.
 f9d85088300f426840d943ab408effb26c2e7e520c30c1296075f2bf7d99247f  mgba.worker.mjs
 ```
 
-Com a imagem oficial do emsdk o LLVM é outro e os bytes podem diferir; o fluxo
-`Reconstruir a partir do código` do GitHub Actions compila com essa imagem,
-mostra os dois conjuntos de hashes e corre os testes de ponta a ponta com o
-core acabado de compilar.
+Com a imagem oficial `emscripten/emsdk:3.1.52` o LLVM é outro e **os bytes
+não são os mesmos**: o `mgba.worker.mjs` sai igual, o `mgba.js` e o
+`mgba.wasm` saem diferentes. O fluxo `Reconstruir a partir do código` do
+GitHub Actions compila com essa imagem a cada alteração nesta pasta, mostra os
+dois conjuntos de hashes, corre todos os testes de ponta a ponta com o core
+acabado de compilar (passam) e guarda-o como artefacto da execução.
 
 O fork usa o Emscripten 7 no seu próprio Dockerfile. A versão 3.1.52 foi
 escolhida por ser a que o ambiente onde o Relevo foi desenvolvido conseguia

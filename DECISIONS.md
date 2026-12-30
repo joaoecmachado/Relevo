@@ -65,10 +65,12 @@ tinha acesso aos binários do emsdk nem a Docker, por isso o Emscripten 3.1.52
 foi montado a partir do código-fonte, com o LLVM 18.1.3 do sistema e o
 Binaryen 116 compilado localmente. O fork usa o Emscripten 7.0.5 no seu
 Dockerfile; a versão mais antiga foi a mais recente compatível com o LLVM 18
-disponível. `core/build.sh` refaz tudo a partir do código (commit fixo, com
-verificação do SHA-256 do arquivo, mais o patch); corrido numa pasta limpa
-neste ambiente deu os três ficheiros iguais, byte a byte, aos que estão em
-`public/core/`. Diferenças em relação ao pacote publicado:
+disponível. `core/build.sh` refaz tudo a partir do código (commit fixo mais o
+patch); corrido numa pasta limpa neste ambiente deu os três ficheiros iguais,
+byte a byte, aos que estão em `public/core/`. No GitHub Actions, com a imagem
+oficial `emscripten/emsdk:3.1.52`, o resultado **não é igual byte a byte** (o
+LLVM é outro), mas passa todos os testes de ponta a ponta. O binário
+publicado é o do repositório. Diferenças em relação ao pacote publicado:
 
 - sem `--preload-file shaders` (o Relevo não usa os shaders do mGBA; menos um
   ficheiro para servir);

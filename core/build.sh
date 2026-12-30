@@ -3,8 +3,10 @@
 #   mGBA, fork para WebAssembly de thenick775, num commit fixo (MPL-2.0)
 #   + core/patches/0001-relevo-video-state-exports.patch (as alterações do Relevo)
 #
-# Precisa de: Emscripten 3.1.52 no PATH (emcmake, emcc), cmake, make, patch,
-# curl ou git. A forma mais simples é a imagem emscripten/emsdk:3.1.52.
+# Precisa de: Emscripten 3.1.52 no PATH (emcmake, emcc), cmake, make, patch e
+# git (ou curl). A forma mais simples é a imagem emscripten/emsdk:3.1.52.
+# O código é obtido por git, pelo hash do commit; se já houver um arquivo em
+# $WORK/src.tar.gz, ou se não houver acesso por git, usa-se o arquivo.
 #
 #   bash core/build.sh            # compila e copia para public/core
 #   WORK=/tmp/x bash core/build.sh  # noutra pasta de trabalho
@@ -21,14 +23,8 @@ mkdir -p "$work"
 rm -rf "$work/src" "$work/build"
 mkdir -p "$work/src" "$work/build"
 
-fetch_tarball() {
-  [ -f "$work/src.tar.gz" ] || curl -fsSL -o "$work/src.tar.gz" "https://codeload.github.com/$REPO/tar.gz/$COMMIT"
-  echo "$TARBALL_SHA256  $work/src.tar.gz" | sha256sum -c - >/dev/null
-  tar -xzf "$work/src.tar.gz" -C "$work/src" --strip-components=1
-}
-
 fetch_git() {
-  # o hash do commit garante o conteúdo, mesmo que o arquivo gerado mude de bytes
+  # o hash do commit garante o conteúdo
   git -C "$work/src" init -q
   git -C "$work/src" fetch -q --depth 1 "https://github.com/$REPO" "$COMMIT"
   git -C "$work/src" -c advice.detachedHead=false checkout -q FETCH_HEAD
@@ -36,11 +32,22 @@ fetch_git() {
   rm -rf "$work/src/.git"
 }
 
-if ! fetch_tarball; then
-  echo "arquivo do código com checksum inesperado; a obter o commit por git" >&2
-  rm -rf "$work/src" "$work/src.tar.gz"
+fetch_tarball() {
+  # Para ambientes que só chegam a codeload.github.com. O SHA-256 é o do
+  # arquivo tal como foi descarregado ao desenvolver o Relevo; o GitHub pode
+  # gerar o mesmo conteúdo com outros bytes, e nesse caso este caminho falha.
+  [ -f "$work/src.tar.gz" ] || curl -fsSL -o "$work/src.tar.gz" "https://codeload.github.com/$REPO/tar.gz/$COMMIT"
+  echo "$TARBALL_SHA256  $work/src.tar.gz" | sha256sum -c - >/dev/null
+  tar -xzf "$work/src.tar.gz" -C "$work/src" --strip-components=1
+}
+
+if [ -f "$work/src.tar.gz" ]; then
+  fetch_tarball
+elif ! (command -v git >/dev/null && fetch_git) 2>/dev/null; then
+  echo "sem acesso por git; a usar o arquivo do commit" >&2
+  rm -rf "$work/src"
   mkdir -p "$work/src"
-  fetch_git
+  fetch_tarball
 fi
 
 patch -d "$work/src" -p1 < "$here/patches/0001-relevo-video-state-exports.patch"

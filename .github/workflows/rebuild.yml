@@ -29,27 +29,27 @@ jobs:
             set -e
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends make cmake patch curl ca-certificates git >/dev/null
-            WORK=/tmp/core OUT=/src/core/.out bash core/build.sh
+            WORK=/tmp/core OUT=/src/core/out bash core/build.sh
           '
       - name: Comparar com o core guardado no repositório
         run: |
           {
             echo "### Core reconstruído"
             echo '```'
-            (cd core/.out && sha256sum mgba.js mgba.wasm mgba.worker.mjs)
+            (cd core/out && sha256sum mgba.js mgba.wasm mgba.worker.mjs)
             echo '```'
             echo "### Core no repositório"
             echo '```'
             (cd public/core && sha256sum mgba.js mgba.wasm mgba.worker.mjs)
             echo '```'
-            if cmp -s core/.out/mgba.wasm public/core/mgba.wasm && cmp -s core/.out/mgba.js public/core/mgba.js; then
+            if cmp -s core/out/mgba.wasm public/core/mgba.wasm && cmp -s core/out/mgba.js public/core/mgba.js; then
               echo "Iguais byte a byte."
             else
               echo "Diferentes: o binário do repositório foi compilado com o LLVM 18.1.3 do Ubuntu e este com o LLVM da imagem do emsdk. Os testes abaixo correm com o core reconstruído."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Usar o core reconstruído
-        run: cp core/.out/mgba.js core/.out/mgba.wasm core/.out/mgba.worker.mjs public/core/
+        run: cp core/out/mgba.js core/out/mgba.wasm core/out/mgba.worker.mjs public/core/
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -64,7 +64,7 @@ jobs:
         if: always()
         with:
           name: core-reconstruido
-          path: core/.out
+          path: core/out
           retention-days: 14
           if-no-files-found: ignore
 
