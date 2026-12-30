@@ -311,6 +311,8 @@ jogo fez na sessão original.
   manípulo direito roda a maqueta.
 - Teclado, toque e comando somam-se (`InputMixer`): um botão está premido
   enquanto alguma origem o tiver premido.
+- Quem pede menos movimento ao sistema (`prefers-reduced-motion`) começa com
+  o vento desligado.
 - **60 fps — o que foi feito:**
   - o core corre na sua própria thread; a do browser só lê o instantâneo e
     desenha;
@@ -384,3 +386,76 @@ tiles, onde um teste confirma que a imagem é igual, pixel a pixel, à do core.
   maior do SDL e do mGBA. Não aparece na interface, nas capturas nem no
   código do Relevo.
 - As capturas em `docs/` foram feitas só com a demo.
+
+## 11. Quando não há gráficos
+
+Descoberto ao abrir o site publicado num browser sem placa gráfica:
+
+- **Sem WebGL 2 nada corre, nem em 2D**, porque o core desenha o seu próprio
+  ecrã com WebGL. A primeira versão falhava ao abrir a ROM e dizia que o
+  ficheiro não era uma ROM. Agora o Relevo verifica o WebGL 2 ao arrancar,
+  explica o que falta e não deixa abrir ROMs (`e2e/nowebgl.spec.ts`).
+- **Contexto gráfico perdido** (pouca memória, separador esquecido): a vista
+  3D cai para o 2D e é refeita quando o contexto volta
+  (`e2e/view3d.spec.ts`). No canvas do core não há recuperação: o jogo é
+  guardado e pede-se para recarregar a página.
+- Ficou por fazer: um 2D desenhado pela app a partir dos píxeis do core, que
+  funcionaria sem WebGL e sobreviveria à perda de contexto. Exige mais
+  alterações ao core (correr sem contexto gráfico).
+
+## 12. O que falhou e o que não foi testado
+
+Sem rodeios.
+
+### Falhou ou ficou aquém
+
+1. **Um jogo sem perfil fica em 2D.** Não há reconhecimento automático: a
+   altura de cada tile tem de ser dada à mão no editor (o material é
+   adivinhado pela cor). "Reconhecer esta camada" dá um chão plano num
+   clique; o relevo a sério é trabalho tile a tile. No repositório só há o
+   perfil da demo.
+2. **Sem WebGL 2 não há sequer 2D** (secção 11). Ver um jogo a correr no
+   endereço público também não foi possível por isso: o browser usado para o
+   abrir não tinha WebGL.
+3. **Camadas que o perfil não conhece ficam desalinhadas.** São desenhadas em
+   2D por cima, no espaço do ecrã; sobre uma maqueta inclinada, árvores ou
+   telhados ainda não reconhecidos ficam a flutuar fora do sítio até serem
+   postos no perfil.
+4. **No 3D faltam efeitos do ecrã original:** janelas, mistura alfa entre
+   camadas, mosaico e tudo o que muda registos a meio do ecrã (por linha).
+   Os fades de brilho e os sprites semitransparentes são respeitados.
+5. **O core foi compilado com o Emscripten 3.1.52**, não com o 7.0.5 que o
+   fork usa. Funciona e os testes passam, mas é uma combinação que o autor
+   do fork não testa.
+6. **O binário do core tem nomes de terceiros lá dentro** (o nome da consola,
+   fabricantes de comandos na base de dados do SDL). Não aparecem na
+   interface nem no código do Relevo, mas estão no ficheiro.
+7. **Recarregar a página obriga a escolher a ROM outra vez.** É a
+   consequência de nunca a guardar. O jogo é retomado do autosave.
+8. **Não funciona sem rede**: o site não é instalável nem guarda os seus
+   ficheiros para uso offline.
+9. **O som usa uma API antiga do browser** (ScriptProcessorNode, através do
+   SDL do core). O Chrome avisa que está obsoleta.
+
+### Não foi testado
+
+- **Nenhum jogo além da demo**, por regra do projeto. O descodificador tem
+  código para tiles de 8 bits por pixel, fundos com rotação e escala, janelas,
+  mistura alfa e sprites em mapeamento 2D, mas só os caminhos que a demo usa
+  foram comparados com o core. É de esperar que jogos reais revelem erros.
+- **Desempenho em hardware real.** Não há uma única medição de fps numa placa
+  gráfica: tudo correu em WebGL por software, a 1–9 fps. Mediu-se o trabalho
+  no processador (cerca de 1 ms por frame) e contaram-se as chamadas de
+  desenho. Os 60 fps em telemóveis são uma expectativa, não um resultado.
+- **Firefox e Safari** (incluindo iOS). Só Chrome/Chromium.
+- **Toque num telemóvel a sério e um comando físico.** O toque foi testado
+  com a emulação do Chrome e o comando com uma Gamepad API simulada.
+- **O som com ouvidos.** Um teste confirma que as amostras chegam ao browser
+  e que o volume lhes mexe; ninguém ouviu se há estalidos ou atraso.
+- **Sessões longas**: horas de jogo, memória, bateria, aquecimento.
+- **A perda de contexto gráfico do canvas do core** (só a mensagem foi
+  escrita; o caso não foi provocado num teste).
+- **Saves entre versões**: importar um save feito com outra versão do core.
+- **A demo compilada com `arm-none-eabi-gcc`** (`TOOLCHAIN=gcc`).
+- **Leitores de ecrã.** A navegação por teclado foi verificada; a leitura da
+  interface por tecnologias de apoio não.

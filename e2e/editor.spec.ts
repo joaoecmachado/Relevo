@@ -117,7 +117,7 @@ test.describe('editor de perfis', () => {
     await bootRom(page, UNKNOWN_ROM);
     await enterPlay(page);
     expect(await profile(page)).toEqual(exported);
-    expect((await status(page)).recognized).toBe(true);
+    await page.waitForFunction(() => window.__relevo.status().recognized);
   });
 
   test('importar um perfil descarta tudo o que não seja hash ou parâmetro', async ({ page }) => {
@@ -191,6 +191,6 @@ test.describe('editor de perfis', () => {
     const json = (await profile(page))!;
     expect(Object.keys(json.tiles).length).toBeGreaterThan(80);
     expectOnlyHashesAndParameters(json);
-    expect((await status(page)).recognized).toBe(true);
+    await page.waitForFunction(() => window.__relevo.status().recognized);
   });
 });

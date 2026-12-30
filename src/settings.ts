@@ -25,12 +25,14 @@ export interface Settings {
 }
 
 export function defaultSettings(): Settings {
+  // quem pede menos movimento ao sistema começa sem vento (pode ligá-lo no menu)
+  const calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   return {
     view: '3d',
     autoResume: true,
     autoGuess: true,
     quality: 'auto',
-    fx: { shadows: true, ao: true, reflections: true, wind: true, fog: true, dof: true },
+    fx: { shadows: true, ao: true, reflections: true, wind: !calm, fog: true, dof: true },
     showFps: false,
     volume: 0.8,
     showPad: null,

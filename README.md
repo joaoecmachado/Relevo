@@ -140,6 +140,8 @@ isolamento entre origens de que a memória partilhada precisa, a página usa o
 
 - **Jogos sem perfil ficam em 2D** até alguém fazer o perfil no editor. Não
   há perfis para jogos comerciais no repositório.
+- Precisa de WebGL 2 (mesmo para o 2D) e de um browser recente; só foi
+  testado em Chrome.
 - Só ecrãs de tiles com fundos de texto vão para 3D. Fundos com rotação e
   escala e os modos bitmap ficam em 2D.
 - Efeitos que mudam registos de vídeo a meio do ecrã (por linha) não são

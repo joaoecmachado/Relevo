@@ -43,6 +43,18 @@ interface Session {
 
 type FixedQuality = Exclude<Quality, 'auto'>;
 
+/** Há WebGL 2 neste browser? (O contexto de teste é largado logo a seguir.) */
+function hasWebgl2(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return false;
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class App {
   private readonly root = byId('app');
   private readonly stage = byId('stage');
@@ -63,6 +75,7 @@ export class App {
   private mixer!: InputMixer;
   private gamepad!: GamepadInput;
 
+  private webgl2 = true;
   private readonly hudCtx = this.hudCanvas.getContext('2d')!;
   private readonly hudImage = this.hudCtx.createImageData(SCREEN_W, SCREEN_H);
   private readonly hudPixels = new Uint32Array(this.hudImage.data.buffer);
@@ -120,11 +133,18 @@ export class App {
         this.refreshButtons();
       },
     });
-    this.diorama = Diorama.create(this.screen3d);
+    this.webgl2 = hasWebgl2();
+    this.diorama = this.webgl2 ? Diorama.create(this.screen3d) : null;
     this.wireUi();
+    this.watchGraphicsContexts();
     this.applySettingsToUi();
     this.applyEffects();
     this.layoutStage();
+    if (!this.webgl2) {
+      // Sem WebGL 2 nem o core consegue desenhar o seu 2D: diz-se logo, em vez de falhar ao abrir uma ROM.
+      byId('empty-body').textContent = t('empty.noWebgl');
+      for (const id of ['btn-open', 'btn-demo', 'm-open', 'm-demo']) byId<HTMLButtonElement>(id).disabled = true;
+    }
     new ResizeObserver(() => this.layoutStage()).observe(byId('mat'));
     window.addEventListener('resize', () => this.layoutStage());
 
@@ -171,6 +191,10 @@ export class App {
   async openRom(rom: Uint8Array, options: { resume?: boolean } = {}): Promise<boolean> {
     if (rom.length < 0xc0 || rom.length > MAX_ROM_BYTES) {
       toast(t(rom.length > MAX_ROM_BYTES ? 'toast.romTooBig' : 'toast.romInvalid'), { kind: 'error' });
+      return false;
+    }
+    if (!this.webgl2) {
+      toast(t('empty.noWebgl'), { kind: 'error' });
       return false;
     }
     let emulator: Emulator;
@@ -413,6 +437,35 @@ export class App {
     this.onProfileChanged();
     this.editor.onSessionChanged();
     toast(t('toast.profileImported', { n: profile.size }));
+  }
+
+  /**
+   * Os browsers podem tirar o contexto gráfico a uma página (pouca memória,
+   * mudança de placa, separador muito tempo em segundo plano).
+   *  - Na vista 3D: volta-se ao 2D e, quando o contexto regressa, refaz-se a maqueta.
+   *  - No canvas do core: o mGBA não recupera sozinho. O jogo é guardado e
+   *    pede-se para recarregar a página.
+   */
+  private watchGraphicsContexts(): void {
+    this.screen3d.addEventListener('webglcontextlost', (ev) => {
+      ev.preventDefault(); // sem isto o browser nunca devolve o contexto
+      this.diorama?.dispose();
+      this.diorama = null;
+      this.refreshButtons();
+    });
+    this.screen3d.addEventListener('webglcontextrestored', () => {
+      this.diorama?.dispose();
+      this.diorama = Diorama.create(this.screen3d);
+      this.applyEffects();
+      this.applySun();
+      this.layoutStage();
+      this.settleRecognition();
+      this.refreshButtons();
+    });
+    this.screen2d.addEventListener('webglcontextlost', () => {
+      void this.autosave();
+      toast(t('toast.contextLost'), { kind: 'error', duration: 60_000 });
+    });
   }
 
   private applySun(): void {
@@ -955,6 +1008,8 @@ export class App {
       importSave: async (bytes: ArrayLike<number>, acceptMismatch?: boolean) =>
         this.importSaveBytes(Uint8Array.from(bytes), acceptMismatch === undefined ? undefined : async () => acceptMismatch),
       profileJson: () => this.session?.profile.toJSON() ?? null,
+      webgl2: () => this.webgl2,
+      has3d: () => this.diorama !== null,
       perf: () => ({ ...this.perf, autoQuality: this.autoQuality, ...(this.diorama?.stats ?? null) }),
       press: (b: Button) => this.mixer.set('script', b, true),
       release: (b: Button) => this.mixer.set('script', b, false),

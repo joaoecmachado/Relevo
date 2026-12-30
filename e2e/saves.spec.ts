@@ -7,8 +7,8 @@ test.describe('saves', () => {
     await bootRom(page, DEMO_ROM);
     await playAndSaveInGame(page);
 
-    const status = await page.evaluate(() => window.__relevo.status());
-    expect(status.recognized, 'devia estar no mapa do jogo').toBe(true);
+    // a análise do ecrã é feita no frame seguinte da página
+    await page.waitForFunction(() => window.__relevo.status().recognized, null, { timeout: 10_000 });
 
     const before = await fingerprint(page);
     expect(before.cart, 'o jogo devia ter gravado na SRAM').not.toBe('none');

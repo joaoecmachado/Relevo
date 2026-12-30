@@ -23,17 +23,26 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${port}`,
     viewport: { width: 1180, height: 820 },
-    launchOptions: {
-      executablePath,
-      args: [
-        '--use-gl=angle',
-        '--use-angle=swiftshader',
-        '--enable-unsafe-swiftshader',
-        '--ignore-gpu-blocklist',
-        '--autoplay-policy=no-user-gesture-required',
-      ],
-    },
   },
+  projects: [
+    {
+      // o browser normal dos testes: WebGL por software
+      name: 'chrome',
+      testIgnore: /nowebgl\.spec\.ts/,
+      use: {
+        launchOptions: {
+          executablePath,
+          args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
+        },
+      },
+    },
+    {
+      // um browser sem WebGL nenhum, como uma máquina sem placa gráfica
+      name: 'sem-webgl',
+      testMatch: /nowebgl\.spec\.ts/,
+      use: { launchOptions: { executablePath, args: ['--disable-gpu', '--disable-software-rasterizer'] } },
+    },
+  ],
   webServer: [
     {
       command: `npx vite preview --port ${port} --strictPort`,

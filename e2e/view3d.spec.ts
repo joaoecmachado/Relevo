@@ -148,4 +148,37 @@ test.describe('vista 3D', () => {
     await resume(page);
     await expect(page.locator('#hud')).toBeHidden();
   });
+
+  test('se o browser tirar o contexto gráfico à vista 3D, fica o 2D e a maqueta volta quando ele regressa', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await openApp(page, '&view=3d');
+    await bootRom(page, DEMO_ROM);
+    await enterPlay(page);
+    await resume(page);
+    await page.waitForFunction(() => window.__relevo.status().showing3d, null, { timeout: 60_000 });
+
+    // perde-se o contexto (é o que acontece com pouca memória ou num separador esquecido)
+    await page.evaluate(() => {
+      const gl = (document.getElementById('screen3d') as HTMLCanvasElement).getContext('webgl2')!;
+      (window as unknown as { __lose: WEBGL_lose_context }).__lose = gl.getExtension('WEBGL_lose_context')!;
+      (window as unknown as { __lose: WEBGL_lose_context }).__lose.loseContext();
+    });
+    await page.waitForFunction(() => !window.__relevo.status().showing3d);
+    expect(await page.evaluate(() => window.__relevo.has3d())).toBe(false);
+    await expect(page.locator('#screen3d')).toBeHidden();
+    await expect(page.locator('#btn-3d')).toBeDisabled();
+    const frame = (await status(page)).frame;
+    await page.waitForFunction((f) => window.__relevo.status().frame > f + 20, frame); // o jogo continua, em 2D
+
+    // o contexto volta: a maqueta é refeita
+    await page.evaluate(() => (window as unknown as { __lose: WEBGL_lose_context }).__lose.restoreContext());
+    await page.waitForFunction(() => window.__relevo.has3d());
+    await page.waitForFunction(() => window.__relevo.status().showing3d, null, { timeout: 60_000 });
+    await expect(page.locator('#btn-3d')).toBeEnabled();
+    await page.waitForTimeout(1500);
+    const shot = await page.locator('#stage').screenshot();
+    expect((await comparePng(page, shot, shot)).colors, 'a maqueta refeita desenha-se').toBeGreaterThan(400);
+    expect(errors).toEqual([]);
+  });
 });

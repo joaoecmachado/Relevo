@@ -25,6 +25,8 @@ export type Hooks = {
   openRom(bytes: number[], resume?: boolean): Promise<boolean>;
   exportSave(): Promise<number[]>;
   importSave(bytes: number[], acceptMismatch?: boolean): Promise<string>;
+  webgl2(): boolean;
+  has3d(): boolean;
   perf(): { decode: number; scene: number; draw: number; autoQuality: string; calls?: number; triangles?: number; width?: number; height?: number; quality?: string };
   profileJson(): { format: string; version: number; rom: { sha256: string }; settings?: Record<string, unknown>; tiles: Record<string, Record<string, unknown>> } | null;
   press(button: string): void;
