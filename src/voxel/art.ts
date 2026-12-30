@@ -55,8 +55,15 @@ export class MetatileArt {
     return (this.tops[id] ??= this.paint(id, 1));
   }
 
-  addGround(id: number): void {
-    for (let q = 0; q < 4; q++) this.groundTiles.add(this.table.entries[id * 8 + q]! & 0x3ff);
+  addGround(id: number, except?: Set<number>): void {
+    for (let q = 0; q < 4; q++) {
+      const t = this.table.entries[id * 8 + q]! & 0x3ff;
+      if (!except?.has(t)) this.groundTiles.add(t);
+    }
+  }
+  /** Os tiles das duas camadas, sem os vazios. */
+  allTiles(id: number): number[] {
+    return [0, 1, 2, 3, 4, 5, 6, 7].map((q) => this.table.entries[id * 8 + q]! & 0x3ff).filter((t) => t !== 0);
   }
   /** Os tiles da camada de baixo de um metatile. */
   tilesOf(id: number): number[] {

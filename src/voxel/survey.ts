@@ -6,7 +6,7 @@
 import { MetatileArt } from './art';
 import type { Bus } from './bus';
 import { inspect } from './check';
-import type { Fault, Finding, ShapeNote } from './check';
+import type { Fault, Finding, Outcome, ShapeNote } from './check';
 import type { GameLayout } from './games';
 import { readMap, romCells } from './maps';
 import type { MapInfo } from './maps';
@@ -60,6 +60,7 @@ export interface MapReport {
   triangles: number;
   ms: number;
   findings: Finding[];
+  outcome?: Outcome;
   error?: string;
 }
 

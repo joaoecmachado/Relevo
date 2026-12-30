@@ -269,7 +269,7 @@ describe.each(Object.entries(ROMS))('disposição %s', (_, path) => {
     };
     walk(result.shapes);
     walk(result.maps);
-    expect(new Set(Object.keys(result.maps[0]!))).toEqual(new Set(['key', 'twins', 'w', 'h', 'type', 'sets', 'pieces', 'triangles', 'ms', 'findings']));
+    expect(new Set(Object.keys(result.maps[0]!))).toEqual(new Set(['key', 'twins', 'w', 'h', 'type', 'sets', 'pieces', 'triangles', 'ms', 'findings', 'outcome']));
   });
 
   it('um mapa estragado não para a verificação, e o mesmo defeito em várias casas conta uma vez', () => {

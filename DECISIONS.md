@@ -558,6 +558,35 @@ Em vez disso, a verificação foi ter com a ROM.
   o certo. Qualquer H respeita a vista a 45 graus, por isso essa medida apanha
   erros de construção e não de altura. Zero problemas não quer dizer perfeito.
 
+### O que a primeira verificação de um jogo inteiro mostrou (`scenery.ts`)
+
+309 mapas diferentes em 5,3 s, sem erros; 171 sem nada a apontar e 138 com
+alguma coisa. Quase tudo vinha de meia dúzia de causas, e cada uma teve uma regra
+geral. Todas se repetem em pequeno em `tests/scenery.test.ts`, com desenhos
+feitos numa bancada (`tests/scene.ts`).
+
+- **Matas com colisão zero.** Ninguém lá chega e o mapa não as marca como
+  sólidas. Os troncos passavam a contar como chão e as árvores do mapa todo
+  perdiam a base. Fecham-se as colunas com três ou mais filas de folhas cujos
+  metatiles noutros sítios são sólidos.
+- **A mesma árvore com vizinhas diferentes** tem metatiles diferentes, por causa
+  das folhas que entram pelo lado. Juntam-se os que só mudam em folhagem (numa
+  borda irregular) e usa-se o mais limpo. Os de casas ficam de fora.
+- **Montanhas feitas casa.** Uma porta de gruta pegada a uma montanha dava uma
+  «casa» de 180 píxeis de altura. A rocha reconhece-se primeiro: é o que enche
+  blocos com o mesmo desenho, mais os rebordos que só tocam nela. Numa gruta não
+  há casas.
+- **Muros vistos de topo.** Uma tira de oito píxeis de largura e dez células de
+  comprimento é um muro a correr para norte, não uma coluna ao alto.
+- **Estantes que desapareciam.** A mesma estante estava na parede e solta na
+  sala. Aprendia-se a parede inteira como fundo e a solta ia com ela. Um desenho
+  que também aparece solto é móvel, não papel de parede.
+- **Alarmes falsos da verificação**: margens de lagos e a moldura à volta das
+  salas. E um silêncio pior: as casas estavam isentas da regra do «alto demais».
+- O relatório passou a dizer em que deu cada célula sólida de cada mapa, em
+  contagens, e como se leu a parede. Foi o que faltou para perceber a sala das
+  estantes à primeira.
+
 ### Porque não se usou um dos projetos que já existem
 
 Pesquisado a meio do trabalho (devia ter sido no início). Há vários:
@@ -612,9 +641,9 @@ Sem rodeios.
 
 ### Não foi testado
 
-- **«Verificar todos os mapas» num jogo a sério.** Só correu nos quatro mapas do
-  homebrew, onde não encontra nada, e num mapa estragado de propósito. O tempo
-  num telemóvel é uma estimativa (30 ms por mapa neste computador).
+- **O efeito das regras de `scenery.ts` num jogo a sério.** Vieram do relatório
+  de um, mas só foram postas à prova na bancada e na vila. Falta o relatório
+  seguinte. Só se verificou um dos cinco jogos.
 - **Os móveis num jogo a sério**, depois da mudança. A oficina do homebrew
   copia os casos vistos numa captura, mas foi desenhada por quem escreveu as
   regras.

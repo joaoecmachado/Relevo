@@ -12,7 +12,7 @@ import type { MeshData } from './geometry';
 import type { PaddedRegion } from './region';
 import { furnitureModel } from './furniture';
 import type { FurnitureModel } from './furniture';
-import { FLAT, MASS, StampImage } from './shapes';
+import { FLAT, MASS, OBJECT, StampImage, WATER } from './shapes';
 import type { Shapes, Stamp } from './shapes';
 
 /** O que pode estar mal, do mais ao menos grave. */
@@ -140,7 +140,23 @@ export interface ShapeNote {
   n: number;
 }
 
+/** Em que deu cada célula sólida do mapa, em contagens, e como se leu a parede. */
+export interface Outcome {
+  wall: number;
+  furnished: number;
+  object: number;
+  mass: number;
+  water: number;
+  /** Sólidas sem nada desenhado que se distinga do chão. */
+  bare: number;
+  /** Colunas de parede com cada altura, em células. */
+  heights: Record<string, number>;
+  inset: number;
+  strips: number[][];
+}
+
 export interface Inspection {
+  outcome: Outcome;
   shapes: Map<string, ShapeNote>;
   findings: Finding[];
   /** Objetos de cada feitio. */
@@ -208,7 +224,8 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
     const at = { x: p.x + x0, y: p.y + y0, ids: [...new Set(stamp.ids)].filter((m) => m >= 0) };
     if (!s.sure) findings.push({ fault: 'guess', ...at, size: 1 });
     if (s.wrong > 0.2) findings.push({ fault: 'mismatch', ...at, size: s.wrong });
-    if (stamp.kind !== 'box' && s.mesh.height > 40 && s.mesh.height > stamp.w * CELL * 2.6) findings.push({ fault: 'tower', ...at, size: s.mesh.height });
+    // uma casa também: a mais alta que faz sentido anda pelas nove filas
+    if (stamp.kind === 'box' ? s.mesh.height > 112 : s.mesh.height > 40 && s.mesh.height > stamp.w * CELL * 2.6) findings.push({ fault: 'tower', ...at, size: s.mesh.height });
 
     // células livres com mais de metade do chão tapado por alguma coisa que não seja rasteira
     const covered = new Map<number, number>();
@@ -230,9 +247,13 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
 
   // sólido, com desenho próprio, e mesmo assim deitado: juntam-se as células pegadas
   const lying = new Set<number>();
+  // a margem de um lago é sólida e é mesmo deitada
+  const wet = new Set<number>();
+  for (let i = 0; i < w * h; i++) if (shapes.kind[i] === WATER) for (const t of art.tilesOf(id(i))) if (!art.groundTiles.has(t)) wet.add(t);
   for (let i = 0; i < w * h; i++) {
     if (!own[i] || free(i) || shapes.kind[i] !== FLAT || shapes.wall[i] || art.isVoid(id(i))) continue;
     if (!inside(i % w, Math.floor(i / w))) continue;
+    if (art.tilesOf(id(i)).some((t) => wet.has(t))) continue;
     if (art.mask(id(i)).reduce((n, v) => n + v, 0) > 60) lying.add(i);
   }
   while (lying.size) {
@@ -254,8 +275,19 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
     for (let x = Math.min(...have); x < Math.max(...have); x++) {
       if (have.has(x)) continue;
       const i = top * w + x;
-      if (!free(i) && !art.isVoid(id(i)) && shapes.kind[i] !== MASS) findings.push({ fault: 'wall-gap', x: x + x0, y: top + y0, size: 1, ids: [id(i)] });
+      if (inside(x, top) && !free(i) && !art.isVoid(id(i)) && shapes.kind[i] !== MASS) findings.push({ fault: 'wall-gap', x: x + x0, y: top + y0, size: 1, ids: [id(i)] });
     }
   }
-  return { shapes: shapeNotes, findings, pieces, triangles };
+  const outcome: Outcome = { wall: 0, furnished: 0, object: 0, mass: 0, water: 0, bare: 0, heights: {}, inset: shapes.inset, strips: shapes.strips };
+  for (let i = 0; i < w * h; i++) {
+    if (free(i) || !own[i] || !inside(i % w, Math.floor(i / w)) || art.isVoid(id(i))) continue;
+    if (shapes.paper.has(i)) outcome.furnished++;
+    else if (shapes.wall[i]) outcome.wall++;
+    else if (shapes.kind[i] === MASS) outcome.mass++;
+    else if (shapes.kind[i] === WATER) outcome.water++;
+    else if (shapes.kind[i] === OBJECT) outcome.object++;
+    else outcome.bare++;
+  }
+  for (const c of shapes.walls) outcome.heights[c.to - c.from] = (outcome.heights[c.to - c.from] ?? 0) + 1;
+  return { outcome, shapes: shapeNotes, findings, pieces, triangles };
 }

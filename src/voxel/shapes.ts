@@ -12,6 +12,7 @@ import { CELL } from './art';
 import type { MetatileArt } from './art';
 import { formOf, surfaceOf } from './games';
 import type { Form, Surface } from './games';
+import { canonical, closeWoods, findRock, houseIds } from './scenery';
 import { LAYER_NORMAL } from './tileset';
 import { readWalls } from './walls';
 import type { Walls } from './walls';
@@ -39,6 +40,8 @@ export interface Stamp {
   form?: Form | undefined;
   /** Desenhado dentro da parede, que recua isto para lhe dar fundo. */
   inset?: number | undefined;
+  /** Que células ocupam chão, quando não são as filas de baixo inteiras (uma máquina em L). */
+  solid?: string | undefined;
 }
 export interface Placement {
   stamp: Stamp;
@@ -75,6 +78,8 @@ export interface Region {
   /** Célula de outro mapa com tiles que este par não tem. */
   unknown: Uint8Array;
   indoor: boolean;
+  /** Gruta: não há casas, só rocha. */
+  underground: boolean;
 }
 
 export interface Shapes {
@@ -91,6 +96,8 @@ export interface Shapes {
   paper: Map<number, number>;
   /** Quanto a parede recua, em píxeis, para esses móveis terem fundo. */
   inset: number;
+  /** Medidas da parede, para a verificação. */
+  strips: number[][];
   /** Células com alguma coisa alta em cima (para o escurecido junto à base). */
   tall: Uint8Array;
   levelHeight: number;
@@ -100,6 +107,7 @@ export function analyze(region: Region, art: MetatileArt): Shapes {
   const { w, h, cells, unknown, indoor } = region;
   const n = w * h;
   const family = art.table.game.family;
+  if (!indoor) closeWoods(region, art, (m) => ['door', 'water', 'grass', 'ledge'].includes(surfaceOf(family, art.table.behavior[m]!)));
   const id = new Int16Array(n);
   const solid = new Uint8Array(n);
   const surface: Surface[] = new Array(n);
@@ -139,13 +147,18 @@ export function analyze(region: Region, art: MetatileArt): Shapes {
     }
   }
 
-  const placements = new Placer(region, art, id, solid, surface, object, wall, kind, tall, read).run();
+  // daqui em diante, duas variantes da mesma árvore são a mesma árvore
+  const houses = indoor ? null : houseIds(region, id, (i) => surface[i] === 'door');
+  const twins = houses && canonical(id.filter((_, i) => object[i]! > 0), art, (m) => !houses[m] && surfaceOf(family, art.table.behavior[m]!) === 'ground');
+  const look = twins ? id.map((m) => (m < 0 ? m : twins[m]!)) : id;
+  const rock = indoor ? null : findRock(region, art, look, solid);
+  const placements = new Placer(region, art, look, id, solid, surface, object, wall, kind, tall, read, rock).run();
   for (let i = 0; i < n; i++) if (wall[i]) tall[i] = 1;
 
   const floor = new Int16Array(n).fill(-1);
   fillFloor(region, id, kind, art, floor);
   const { heights, levelHeight } = buildHeights(region, solid, surface, kind);
-  return { kind, heights, floor, placements, walls, wall, paper: read?.paper ?? new Map(), inset: read?.inset ?? 0, tall, levelHeight };
+  return { kind, heights, floor, placements, walls, wall, paper: read?.paper ?? new Map(), inset: read?.inset ?? 0, strips: read?.strips ?? [], tall, levelHeight };
 }
 
 function count(mask: Uint8Array): number {
@@ -175,6 +188,9 @@ interface Known {
 
 /** Filas a partir das quais uma coluna estreita já não é um objeto só. */
 const TOWER = 5;
+/** Maior do que isto não é uma casa: é uma casa pegada a outra coisa. */
+const MAX_HOUSE_W = 16;
+const MAX_HOUSE_H = 9;
 
 class Placer {
   private readonly out: Placement[] = [];
@@ -185,7 +201,10 @@ class Placer {
   constructor(
     private readonly region: Region,
     private readonly art: MetatileArt,
+    /** O metatile de cada célula, já sem as variantes de vizinhança. */
     private readonly id: Int16Array,
+    /** O que o mapa lá tem mesmo. */
+    private readonly own: Int16Array,
     private readonly solid: Uint8Array,
     private readonly surface: Surface[],
     private readonly object: Uint8Array,
@@ -193,16 +212,19 @@ class Placer {
     private readonly kind: Uint8Array,
     private readonly tall: Uint8Array,
     private readonly backdrop: Walls | null,
+    private readonly rock: Uint8Array | null,
   ) {}
 
   run(): Placement[] {
-    for (const group of this.components()) this.place(group);
+    const small = (g: Group) => (g.x1 - g.x0 + 1) * (g.y1 - g.y0 + 1) <= 4 && g.cells.some((i) => this.surface[i] === 'door');
+    const groups = this.components();
+    // a entrada de uma gruta só se percebe depois de se saber onde está a montanha
+    for (const group of groups) if (!small(group)) this.place(group);
+    for (const group of groups) if (small(group)) this.place(group);
+    // as que ficaram para o fim: cortadas, ou sem se lhes ver a copa
     for (const { group, rows } of this.deferred) this.placeCut(group, rows);
     return this.out;
   }
-
-  // ---- que células pertencem ao mesmo objeto
-
   private components(): Group[] {
     const { w, h } = this.region;
     const n = w * h;
@@ -298,7 +320,20 @@ class Placer {
     const door = group.cells.some((i) => this.surface[i] === 'door');
     const gw = group.x1 - group.x0 + 1;
     const gh = group.y1 - group.y0 + 1;
-    if (door && gw * gh > 6 && (group.cells.length < gw * gh * 0.78 || gw > 16 || gh > 14)) {
+    const loose = group.cells.length < gw * gh * 0.78;
+    // a rocha sai primeiro: uma casa ou uma gruta pegada a uma montanha não a leva atrás
+    if (this.rock && (!door || loose || gw > MAX_HOUSE_W || gh > MAX_HOUSE_H)) {
+      const rest = this.peel(group);
+      if (rest) {
+        for (const part of rest) this.place(part);
+        return;
+      }
+    }
+    if (door && gw * gh <= 4 && this.besideMass(group)) {
+      this.massOf(group); // a boca de uma gruta é da montanha
+      return;
+    }
+    if (door && gw * gh > 6 && (loose || gw > MAX_HOUSE_W || gh > MAX_HOUSE_H)) {
       const parts = this.carve(group);
       if (parts) {
         for (const part of parts) this.place(part);
@@ -320,6 +355,11 @@ class Placer {
     }
     // uma fila de árvores para trás é cheia e repetida como a rocha, mas tem copa
     if (!door && gw <= 4 && this.placeStack(group, rows, gw, gh)) return;
+    if (!door && !this.region.indoor && gw <= 4 && gh >= 2 && (this.coverage(rows[0]!) >= 0.82 || rows[gh - 1]!.join() === rows[gh - 3]?.join())) {
+      // sem copa à vista, ou a acabar a meio de uma árvore: pode ser parte de outra
+      this.deferred.push({ group, rows });
+      return;
+    }
     if (!door && this.isMass(group, gw, gh)) {
       this.massOf(group);
       return;
@@ -329,6 +369,22 @@ class Placer {
       return;
     }
     this.placeOne(group, rows, gw, gh, door);
+  }
+
+  /** Separa a rocha do resto do grupo. Null se não houver, ou se for só rocha já tratada. */
+  private peel(group: Group): Group[] | null {
+    const isRock = (i: number) => this.rock![i] === 1;
+    const rock = group.cells.filter(isRock);
+    if (rock.length < 4) return null;
+    this.massOf({ ...group, cells: rock });
+    return this.regroup(group.cells.filter((i) => !isRock(i)));
+  }
+  private besideMass(group: Group): boolean {
+    const { w, h } = this.region;
+    return group.cells.some((i) => {
+      const x = i % w;
+      return [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w].filter((j) => j >= 0 && j < w * h && this.kind[j] === MASS).length >= 2;
+    });
   }
 
   /**
@@ -344,7 +400,7 @@ class Placer {
     let left = -Infinity;
     let right = Infinity;
     let best: { area: number; x0: number; x1: number; y0: number } | null = null;
-    for (let up = 0; up < 14; up++) {
+    for (let up = 0; up < MAX_HOUSE_H; up++) {
       const y = dy - up;
       if (y < 0 || !member.has(y * w + dx)) break;
       let a = dx;
@@ -407,7 +463,19 @@ class Placer {
     let wallRows = 0;
     for (let y = group.y0; y <= group.y1; y++) if (group.cells.some((i) => this.wall[i] && Math.floor(i / this.region.w) === y)) wallRows++;
     const inset = this.backdrop?.inset && wallRows && group.cells.some((i) => this.backdrop!.furnished[i]) ? this.backdrop.inset : 0;
-    const stamp = this.stampOf(rows, gw, solidRows, door, wallRows, undefined, this.formOf(group), inset);
+    let solid: string | undefined;
+    if (this.region.indoor && !wallRows) {
+      const own = new Set(group.cells.filter((i) => this.solid[i]));
+      const flags = Array.from({ length: gw * gh }, (_, k) => (own.has((group.y0 + Math.floor(k / gw)) * this.region.w + group.x0 + (k % gw)) ? '1' : '0')).join('');
+      if (flags !== '0'.repeat(gw * (gh - solidRows)) + '1'.repeat(gw * solidRows)) solid = flags;
+    }
+    const make = (from: Int16Array[]) => this.stampOf(from, gw, solidRows, door, wallRows, undefined, this.formOf(group), inset, solid);
+    // só as árvores usam o desenho sem as vizinhas; o resto usa o seu
+    let stamp = make(rows);
+    if (stamp.kind !== 'round') stamp = make(this.rowsOf(group, gw, gh, this.own));
+    const image = new StampImage(stamp, this.art);
+    // um risco ou meia dúzia de píxeis soltos são a ponta de outro desenho: ficam pintados
+    if (!door && (image.right - image.left < 3 || image.bottom - image.top < 3 || image.drawn < 24)) return;
     // fica conhecido, para o reconhecer onde a margem o corta
     if (gw <= 3 && !door) rows.forEach((row, i) => i >= gh - solidRows && this.known.set(row.join(), { stamp, phase: gh - 1 - i, period: solidRows }));
     this.emit(stamp, group.x0, group.y1, group.cells);
@@ -438,9 +506,9 @@ class Placer {
     return n / (row.length * CELL * CELL);
   }
 
-  private rowsOf(group: Group, gw: number, gh: number): Int16Array[] {
+  private rowsOf(group: Group, gw: number, gh: number, ids = this.id): Int16Array[] {
     const rows = Array.from({ length: gh }, () => new Int16Array(gw).fill(-1));
-    for (const i of group.cells) rows[Math.floor(i / this.region.w) - group.y0]![(i % this.region.w) - group.x0] = this.id[i]!;
+    for (const i of group.cells) rows[Math.floor(i / this.region.w) - group.y0]![(i % this.region.w) - group.x0] = ids[i]!;
     return rows;
   }
   /** O tipo que o jogo dá às células do grupo; conta o que mais obriga a ser alto. */
@@ -532,6 +600,7 @@ class Placer {
     const { w, h, indoor } = this.region;
     const touches = group.x0 === 0 || group.y0 === 0 || group.x1 === w - 1 || group.y1 === h - 1;
     if (indoor) return solids > 40;
+    if (this.region.underground && gw >= 2 && gh >= 2 && solids >= 4) return true;
     if (area > 300 || (touches && solids > 6)) return true;
     const filled = solids / area;
     if (filled < 0.62 && solids > 4) return true;
@@ -548,7 +617,7 @@ class Placer {
     const keys = rows.map((r) => r.join());
     if (gw === 1 && gh >= 2 && this.isRail(rows)) {
       // cerca vista de topo: um murete comprido, e não uma torre
-      this.emit(this.stampOf(rows, gw, gh, false, 0, 'furniture'), group.x0, group.y1, group.cells);
+      this.emit(this.stampOf(this.rowsOf(group, gw, gh, this.own), gw, gh, false, 0, 'furniture'), group.x0, group.y1, group.cells);
       return true;
     }
     if (gh < 4) return false;
@@ -627,13 +696,13 @@ class Placer {
   }
 
   private readonly stamps = new Map<string, Stamp>();
-  private stampOf(rows: Int16Array[], w: number, solidRows: number, door: boolean, wallRows = 0, kind?: Kind, form?: Form, inset = 0): Stamp {
-    const key = `${w}:${rows.map((r) => r.join()).join('/')}:${solidRows}:${wallRows}:${form ?? ''}:${inset}`;
+  private stampOf(rows: Int16Array[], w: number, solidRows: number, door: boolean, wallRows = 0, kind?: Kind, form?: Form, inset = 0, solid?: string): Stamp {
+    const key = `${w}:${rows.map((r) => r.join()).join('/')}:${solidRows}:${wallRows}:${form ?? ''}:${inset}:${solid ?? ''}`;
     let stamp = this.stamps.get(key);
     if (!stamp) {
       const ids = new Int16Array(w * rows.length);
       rows.forEach((r, i) => ids.set(r, i * w));
-      stamp = { key, kind: 'round', w, h: rows.length, ids, solidRows: Math.min(solidRows, rows.length), wallRows, door, form, inset };
+      stamp = { key, kind: 'round', w, h: rows.length, ids, solidRows: Math.min(solidRows, rows.length), wallRows, door, form, inset, solid };
       stamp.kind = kind ?? this.kindOf(stamp);
       this.stamps.set(key, stamp);
     }
@@ -679,6 +748,8 @@ export class StampImage {
   right = 0;
   top = Infinity;
   bottom = 0;
+  /** Quantos píxeis tem. */
+  drawn = 0;
 
   constructor(readonly stamp: Stamp, art: MetatileArt) {
     this.w = stamp.w * CELL;
@@ -695,6 +766,7 @@ export class StampImage {
             const px = cx * CELL + x;
             const py = cy * CELL + y;
             this.mask[py * this.w + px] = 1;
+            this.drawn++;
             this.left = Math.min(this.left, px);
             this.right = Math.max(this.right, px + 1);
             this.top = Math.min(this.top, py);

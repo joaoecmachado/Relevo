@@ -60,8 +60,8 @@ export function furnitureModel(image: StampImage, art: MetatileArt, palette: Arr
   const shade = colours(image, art, palette);
   // o chão livre começa aqui: atrás disto há parede, ou alguém pode passar
   const wall = stamp.wallRows * CELL - (stamp.inset ?? 0);
-  const free = wall || image.h - stamp.solidRows * CELL;
-  const parts = segments(columns, wall > 0 ? 4 : 7);
+  const free = freeLines(image, columns, wall || image.h - stamp.solidRows * CELL);
+  const parts = segments(columns, wall > 0 ? 4 : 7, free);
   let sure = true;
   for (const [from, to] of parts) {
     const { height, seen } = estimate(image, columns, from, to, free, shade);
@@ -74,7 +74,7 @@ export function furnitureModel(image: StampImage, art: MetatileArt, palette: Arr
       }
     }
   }
-  for (const [from, to] of parts) deepen(columns.slice(from, to), wall, free);
+  for (const [from, to] of parts) deepen(columns.slice(from, to), wall, free.slice(from, to));
   return { columns, left, h: image.h, sure };
 }
 
@@ -85,6 +85,26 @@ export function topAt(model: FurnitureModel, x: number, y: number): { height: nu
   let best: Run | null = null;
   for (const run of runs) if (y >= run.top - 4 && y < run.foot + 4 && (!best || run.foot > best.foot)) best = run;
   return best && { height: best.height, back: best.back, foot: best.foot };
+}
+
+/** Em cada coluna, a linha onde começa o chão que o móvel ocupa. */
+function freeLines(image: StampImage, columns: Run[][], usual: number): number[] {
+  const { stamp } = image;
+  if (!stamp.solid) return columns.map(() => usual);
+  const lines = columns.map((_, i) => {
+    const cx = Math.floor((image.left + i) / CELL);
+    let y = stamp.h;
+    while (y > 0 && stamp.solid![(y - 1) * stamp.w + cx] !== '1') y--;
+    if (y === 0) return -1; // aqui não ocupa chão nenhum: só passa por cima
+    while (y > 0 && stamp.solid![(y - 1) * stamp.w + cx] === '1') y--;
+    return y * CELL;
+  });
+  // a borda que entra um pouco na célula do lado acompanha o resto da peça
+  return lines.map((line, i) => {
+    if (line >= 0) return line;
+    for (let k = 1; k <= CELL; k++) for (const j of [i - k, i + k]) if ((lines[j] ?? -1) >= 0) return lines[j]!;
+    return usual;
+  });
 }
 
 function runsOf(image: StampImage, x: number): Run[] {
@@ -129,12 +149,18 @@ function levelFeet(columns: Run[][]): void {
 }
 
 /** Parte as colunas onde o topo dá um salto: ao lado de um armário, uma secretária. */
-function segments(columns: Run[][], jump: number): [number, number][] {
+function segments(columns: Run[][], jump: number, free: number[]): [number, number][] {
   const tops = columns.map((runs) => (runs.length ? runs[0]!.top : NaN));
   const cuts = [0];
   let level = tops[0]!;
   for (let i = 1; i < tops.length; i++) {
     const top = tops[i]!;
+    if (free[i] !== free[i - 1]) {
+      // os braços de uma peça em L medem-se cada um por si
+      cuts.push(i);
+      level = top;
+      continue;
+    }
     // só conta se durar: um canto redondo ou um pormenor não separa nada
     const lasts = [0, 1, 2, 3, 4, 5].every((k) => i + k >= tops.length || Math.abs(tops[i + k]! - top) <= 2);
     if (Math.abs(top - level) >= jump && lasts && i - cuts[cuts.length - 1]! >= 3 && tops.length - i >= 3) {
@@ -157,7 +183,7 @@ function colours(image: StampImage, art: MetatileArt, palette: ArrayLike<number>
   };
 }
 
-function estimate(image: StampImage, columns: Run[][], from: number, to: number, free: number, shade: (x: number, y: number) => Colour | null): { height: number; seen: boolean } {
+function estimate(image: StampImage, columns: Run[][], from: number, to: number, free: number[], shade: (x: number, y: number) => Colour | null): { height: number; seen: boolean } {
   const { stamp } = image;
   // o troço da frente de cada coluna; os de trás seguem-no
   const front: { x: number; run: Run }[] = [];
@@ -169,10 +195,13 @@ function estimate(image: StampImage, columns: Run[][], from: number, to: number,
   const middle = (list: number[]) => list.sort((a, b) => a - b)[Math.floor(list.length / 2)]!;
   const length = middle(front.map((f) => f.run.foot - f.run.top));
   const top = middle(front.map((f) => f.run.top));
-  const hang = Math.max(0, free - top);
+  const hang = Math.max(0, middle(front.map((f) => free[f.x - image.left]!)) - top);
   const width = to - from;
 
-  const upright = stamp.form === 'front' || (stamp.form !== 'low' && hang === 0 && width <= 20 && length >= 26);
+  // estreito e com mais de duas células de fundo não está ao alto: é um muro ou
+  // uma cerca a correr para norte, visto de topo
+  const lane = (width <= 20 && length > CELL * 2.5) || (width <= 10 && length >= 26);
+  const upright = stamp.form === 'front' || (stamp.form !== 'low' && hang === 0 && width <= 20 && length >= 26 && !lane);
   let least: number;
   let most: number;
   let usual: number;
@@ -190,13 +219,17 @@ function estimate(image: StampImage, columns: Run[][], from: number, to: number,
     least = 8;
     most = 16;
     usual = 11;
+  } else if (lane) {
+    least = 6;
+    most = 22;
+    usual = 14;
   } else {
     least = 5;
     most = 14;
     usual = 9;
   }
   // sobra sempre um pouco de tampo, a não ser que a peça seja só frente
-  most = Math.min(most, Math.max(5, length - 2));
+  most = Math.max(1, Math.min(most, Math.max(5, length - 2), length));
   least = Math.min(least, most);
   usual = Math.max(least, Math.min(most, usual));
 
@@ -237,19 +270,19 @@ function estimate(image: StampImage, columns: Run[][], from: number, to: number,
 }
 
 /** O que está desenhado só de frente ganha fundo; o que está à parede chega lá. */
-function deepen(columns: Run[][], wall: number, free: number): void {
+function deepen(columns: Run[][], wall: number, free: number[]): void {
   // pela peça toda: a ponta de uma mesa redonda é estreita e assim fica
   const depths = columns.flatMap((runs) => runs.slice(-1).map((run) => run.foot - run.back)).sort((a, b) => a - b);
   const shallow = (depths[Math.floor(depths.length / 2)] ?? 0) < LEAST_DEPTH;
-  for (const runs of columns) {
+  columns.forEach((runs, i) => {
     runs.forEach((run, r) => {
       const behind = runs[r - 1];
       if (wall && !behind) {
         if (run.back > wall && run.back - wall <= CELL) run.back = wall;
         run.back = Math.max(run.back, Math.min(wall, run.foot));
       } else if (shallow && run.foot - run.back < LEAST_DEPTH) {
-        run.back = Math.min(run.back, Math.max(behind ? behind.foot : free, run.foot - LEAST_DEPTH));
+        run.back = Math.min(run.back, Math.max(behind ? behind.foot : free[i]!, run.foot - LEAST_DEPTH));
       }
     });
-  }
+  });
 }

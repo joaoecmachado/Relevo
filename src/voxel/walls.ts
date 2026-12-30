@@ -22,6 +22,8 @@ export interface Walls {
   /** 1 nas células de parede (ou logo à frente dela) com um móvel. */
   furnished: Uint8Array;
   inset: number;
+  /** Para a verificação: por sala, as linhas de chão ao pé de cada coluna (-1 porta, -2 móvel já sabido). */
+  strips: number[][];
 }
 
 export function readWalls(region: Region, id: Int16Array, solid: Uint8Array, art: MetatileArt): Walls {
@@ -38,20 +40,28 @@ export function readWalls(region: Region, id: Int16Array, solid: Uint8Array, art
       break;
     }
   }
-  const walls: Walls = { columns, paper: new Map(), furnished: new Uint8Array(w * h), inset: 0 };
+  const walls: Walls = { columns, paper: new Map(), furnished: new Uint8Array(w * h), inset: 0, strips: [] };
+  // tiles de coisas sólidas soltas na sala: se a parede também os tem, são móveis encostados a ela
+  const inWall = new Uint8Array(w * h);
+  for (const c of columns) for (let y = c.from; y < c.to; y++) inWall[y * w + c.x] = 1;
+  const loose = new Set<number>();
+  for (let i = 0; i < w * h; i++) {
+    if (inWall[i] || !solid[i] || id[i]! < 0 || art.isVoid(id[i]!)) continue;
+    for (const t of art.allTiles(id[i]!)) if (!art.groundTiles.has(t)) loose.add(t);
+  }
   // cada sala é uma fila de colunas seguidas com o mesmo cimo
   for (let a = 0; a < columns.length; ) {
     let b = a + 1;
     while (b < columns.length && columns[b]!.x === columns[b - 1]!.x + 1 && columns[b]!.from === columns[a]!.from) b++;
-    furnish(walls, columns.slice(a, b), w, id, art);
+    furnish(walls, columns.slice(a, b), w, id, art, loose);
     a = b;
   }
   // o papel de parede passa a contar como fundo: o que está à frente é que é objeto
-  for (const c of columns) for (let y = c.from; y < c.to; y++) if (!walls.furnished[y * w + c.x]) art.addGround(id[y * w + c.x]!);
+  for (const c of columns) for (let y = c.from; y < c.to; y++) if (!walls.furnished[y * w + c.x]) art.addGround(id[y * w + c.x]!, loose);
   return walls;
 }
 
-function furnish(walls: Walls, room: WallColumn[], w: number, id: Int16Array, art: MetatileArt): void {
+function furnish(walls: Walls, room: WallColumn[], w: number, id: Int16Array, art: MetatileArt, loose: Set<number>): void {
   if (room.length < 4) return;
   const family = art.table.game.family;
   // até onde vai a parede: a menor altura que não seja só a de uma porta
@@ -74,10 +84,13 @@ function furnish(walls: Walls, room: WallColumn[], w: number, id: Int16Array, ar
   const behavior = (c: WallColumn) => art.table.behavior[at(c, c.to - 1)]!;
   // portas, escadas e setas de saída fazem parte da parede
   const passage = (c: WallColumn) => behavior(c) >= 0x60 && behavior(c) <= 0x6f;
-  const front = (c: WallColumn) => formOf(family, behavior(c)) === 'front';
+  /** O pé da parede tem o mesmo desenho que um móvel solto na sala? */
+  const shared = (c: WallColumn) => art.allTiles(at(c, c.to - 1)).filter((t) => loose.has(t)).length >= 2;
+  const front = (c: WallColumn) => formOf(family, behavior(c)) === 'front' || shared(c);
   const reach = room.filter((c) => c.to === foot);
   // o rodapé acaba antes do que está à frente dele: a parede lisa é a que deixa ver mais chão
   const floor = Math.max(...reach.map((c) => (front(c) || passage(c) ? 0 : strip(c))));
+  walls.strips.push(room.map((c) => (passage(c) ? -1 : front(c) ? -2 : strip(c))));
   const plain = reach.filter((c) => !front(c) && !passage(c) && strip(c) === floor);
   // sem essa faixa de chão, só se sabe o que o próprio jogo disser
   const busy = room.filter((c) => !passage(c) && (c.to > foot || (c.to === foot && (front(c) || (floor > 0 && strip(c) < floor)))));

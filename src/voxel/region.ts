@@ -9,6 +9,8 @@ import { borderCell, connectionOrigin, isIndoor, readMap } from './maps';
 import type { MapInfo } from './maps';
 import type { Region } from './shapes';
 
+const UNDERGROUND = 4;
+
 export interface PaddedRegion extends Region {
   /** 1 nas células deste mapa ou da sua moldura; 0 nas que são de outro mapa. */
   own: Uint8Array;
@@ -50,5 +52,5 @@ export function buildRegion(bus: Bus, game: GameLayout, map: MapInfo, cells: Uin
       }
     }
   }
-  return { w, h, x0: -pad, y0: -pad, cells: out, unknown, own, indoor };
+  return { w, h, x0: -pad, y0: -pad, cells: out, unknown, own, indoor, underground: map.type === UNDERGROUND };
 }
