@@ -252,9 +252,23 @@ describe.each(Object.entries(ROMS))('disposição %s', (_, path) => {
     expect(result.maps).toHaveLength(4);
     expect(result.issues).toEqual([]);
     expect(seen[seen.length - 1]).toBe(4);
-    // o relatório não leva imagens: só chaves conhecidas, números e textos curtos
-    const text = JSON.stringify(result);
-    expect(text.length).toBeLessThan(2000);
+    // cada objeto diferente vem descrito uma vez, só com medidas
+    const table = result.shapes.find((o) => o.map === '0.3' && o.x === 9 && o.y === 5)!;
+    expect(table).toMatchObject({ kind: 'furniture', cells: [3, 2, 1, 0], sure: true, n: 1 });
+    expect(table.parts!.length).toBeGreaterThan(0);
+    const shelf = result.shapes.find((o) => o.map === '0.3' && o.y === 8)!;
+    expect(shelf.form).toBe('front');
+    expect(shelf.n).toBeGreaterThan(0);
+    // e nada disto é uma imagem: nem textos compridos nem listas do tamanho de um tile
+    const walk = (v: unknown): void => {
+      if (typeof v === 'string') expect(v.length).toBeLessThan(16);
+      else if (Array.isArray(v)) {
+        if (v.every((n) => typeof n === 'number')) expect(v.length).toBeLessThan(64);
+        v.forEach(walk);
+      } else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+    };
+    walk(result.shapes);
+    walk(result.maps);
     expect(new Set(Object.keys(result.maps[0]!))).toEqual(new Set(['key', 'twins', 'w', 'h', 'type', 'sets', 'pieces', 'triangles', 'ms', 'findings']));
   });
 

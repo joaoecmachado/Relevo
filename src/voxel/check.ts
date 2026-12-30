@@ -11,6 +11,7 @@ import { ATLAS_COLUMNS, buildStamp, PART_ALL, PART_BOTTOM } from './geometry';
 import type { MeshData } from './geometry';
 import type { PaddedRegion } from './region';
 import { furnitureModel } from './furniture';
+import type { FurnitureModel } from './furniture';
 import { FLAT, MASS, StampImage } from './shapes';
 import type { Shapes, Stamp } from './shapes';
 
@@ -112,11 +113,69 @@ function footprint(mesh: MeshData): Map<string, number> {
   return out;
 }
 
+/**
+ * Um objeto descrito por medidas, para se poder afinar as regras sem o ver:
+ * que tamanho tem, o que o jogo diz que é e como foi lido. Não dá para o
+ * desenhar a partir daqui.
+ */
+export interface ShapeNote {
+  kind: string;
+  /** Células de largura e de altura, filas que ocupam chão, filas sobre a parede. */
+  cells: [number, number, number, number];
+  /** Limites do desenho, em píxeis: esquerda, cimo, direita, base. */
+  box: [number, number, number, number];
+  /** Quanto desses limites está preenchido. */
+  fill: number;
+  form?: string | undefined;
+  /** Comportamentos das células, tal como o jogo os numera. */
+  behaviors: number[];
+  ids: number[];
+  height: number;
+  /** Móveis: [coluna onde começa, altura, fundo] de cada troço, e se a altura se viu ou foi adivinhada. */
+  parts?: [number, number, number][];
+  sure?: boolean;
+  /** Primeiro sítio onde aparece, e quantas vezes neste mapa. */
+  x: number;
+  y: number;
+  n: number;
+}
+
 export interface Inspection {
+  shapes: Map<string, ShapeNote>;
   findings: Finding[];
   /** Objetos de cada feitio. */
   pieces: Record<string, number>;
   triangles: number;
+}
+
+function describe(stamp: Stamp, image: StampImage, model: FurnitureModel | null, mesh: MeshData, art: MetatileArt, x: number, y: number): ShapeNote {
+  const { left, top, right, bottom } = image;
+  let drawn = 0;
+  for (let j = top; j < bottom; j++) for (let i = left; i < right; i++) drawn += image.at(i, j);
+  const ids = [...new Set(stamp.ids)].filter((m) => m >= 0);
+  const note: ShapeNote = {
+    kind: stamp.kind,
+    cells: [stamp.w, stamp.h, stamp.solidRows, stamp.wallRows],
+    box: right > left ? [left, top, right, bottom] : [0, 0, 0, 0],
+    fill: right > left ? drawn / ((right - left) * (bottom - top)) : 0,
+    form: stamp.form,
+    behaviors: [...new Set(ids.map((m) => art.table.behavior[m]!))],
+    ids,
+    height: mesh.height,
+    x, y, n: 0,
+  };
+  if (!model) return note;
+  note.sure = model.sure;
+  note.parts = [];
+  // uma peça redonda muda de fundo a cada coluna: só interessa onde muda a sério
+  model.columns.forEach((runs, i) => {
+    const run = runs[runs.length - 1];
+    if (!run) return;
+    const last = note.parts![note.parts!.length - 1];
+    const depth = run.foot - run.back;
+    if (!last || last[1] !== run.height || Math.abs(last[2] - depth) > 5) note.parts!.push([i, run.height, depth]);
+  });
+  return note;
 }
 
 export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, palette: Uint16Array): Inspection {
@@ -129,6 +188,7 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
   // a margem à volta repete-se: só interessa o próprio mapa
   const inside = (x: number, y: number) => x + x0 >= 0 && y + y0 >= 0 && x < w + x0 && y < h + y0;
 
+  const shapeNotes = new Map<string, ShapeNote>();
   const studied = new Map<Stamp, { mesh: MeshData; ground: Map<string, number>; wrong: number; sure: boolean }>();
   for (const p of shapes.placements) {
     if (!own[p.y * w + p.x] || !inside(p.x, p.y)) continue;
@@ -137,10 +197,13 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
     let s = studied.get(stamp);
     if (!s) {
       const mesh = buildStamp(stamp, art, palette);
-      const flat = stamp.kind === 'furniture';
-      s = { mesh, ground: footprint(mesh), wrong: flat ? mismatchAt45(stamp, art, mesh) : 0, sure: !flat || furnitureModel(new StampImage(stamp, art), art, palette).sure };
+      const image = new StampImage(stamp, art);
+      const model = stamp.kind === 'furniture' ? furnitureModel(image, art, palette) : null;
+      s = { mesh, ground: footprint(mesh), wrong: model ? mismatchAt45(stamp, art, mesh) : 0, sure: model?.sure ?? true };
       studied.set(stamp, s);
+      shapeNotes.set(stamp.key, describe(stamp, image, model, mesh, art, p.x + x0, p.y + y0));
     }
+    shapeNotes.get(stamp.key)!.n++;
     triangles += s.mesh.index.length / 3;
     const at = { x: p.x + x0, y: p.y + y0, ids: [...new Set(stamp.ids)].filter((m) => m >= 0) };
     if (!s.sure) findings.push({ fault: 'guess', ...at, size: 1 });
@@ -194,5 +257,5 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
       if (!free(i) && !art.isVoid(id(i)) && shapes.kind[i] !== MASS) findings.push({ fault: 'wall-gap', x: x + x0, y: top + y0, size: 1, ids: [id(i)] });
     }
   }
-  return { findings, pieces, triangles };
+  return { shapes: shapeNotes, findings, pieces, triangles };
 }

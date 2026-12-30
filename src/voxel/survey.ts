@@ -6,7 +6,7 @@
 import { MetatileArt } from './art';
 import type { Bus } from './bus';
 import { inspect } from './check';
-import type { Fault, Finding } from './check';
+import type { Fault, Finding, ShapeNote } from './check';
 import type { GameLayout } from './games';
 import { readMap, romCells } from './maps';
 import type { MapInfo } from './maps';
@@ -63,7 +63,10 @@ export interface MapReport {
   error?: string;
 }
 
-export function surveyMap(bus: Bus, game: GameLayout, { map, twins }: MapEntry): MapReport {
+/** Cada objeto diferente do jogo, uma vez, com o sítio onde apareceu primeiro. */
+export type ShapeBook = Map<string, ShapeNote & { map: string }>;
+
+export function surveyMap(bus: Bus, game: GameLayout, { map, twins }: MapEntry, book?: ShapeBook): MapReport {
   const t0 = performance.now();
   const report: MapReport = {
     key: map.key, twins: twins.length, w: map.w, h: map.h, type: map.type,
@@ -74,7 +77,14 @@ export function surveyMap(bus: Bus, game: GameLayout, { map, twins }: MapEntry):
     const region = buildRegion(bus, game, map, romCells(bus, map), 12);
     const palette = decodePalettes(bus, game, map.primary, map.secondary);
     const art = new MetatileArt(new MetatileTable(bus, game, map.primary, map.secondary), decodeTiles(bus, game, map.primary, map.secondary), palette);
-    Object.assign(report, inspect(region, analyze(region, art), art, palette));
+    const { shapes, ...found } = inspect(region, analyze(region, art), art, palette);
+    Object.assign(report, found);
+    for (const [key, note] of shapes) {
+      const set = note.ids.every((id) => id < game.primaryMetatiles) ? map.primary.address : map.secondary.address;
+      const known = book?.get(`${set}:${key}`);
+      if (known) known.n += note.n;
+      else book?.set(`${set}:${key}`, { ...note, map: map.key });
+    }
   } catch (error) {
     report.error = error instanceof Error ? error.message : String(error);
     report.findings = [{ fault: 'error', x: map.w >> 1, y: map.h >> 1, size: 1, ids: [] }];
@@ -114,6 +124,7 @@ export interface SurveyResult {
   game: string;
   maps: MapReport[];
   issues: Issue[];
+  shapes: (ShapeNote & { map: string })[];
   seconds: number;
 }
 
@@ -122,9 +133,10 @@ export async function survey(bus: Bus, game: GameLayout, onProgress: (done: numb
   const t0 = performance.now();
   const entries = listMaps(bus, game);
   const maps: MapReport[] = [];
+  const book: ShapeBook = new Map();
   let rested = performance.now();
   for (const entry of entries) {
-    maps.push(surveyMap(bus, game, entry));
+    maps.push(surveyMap(bus, game, entry, book));
     if (performance.now() - rested < 40) continue;
     onProgress(maps.length, entries.length);
     await new Promise((resolve) => setTimeout(resolve));
@@ -132,5 +144,5 @@ export async function survey(bus: Bus, game: GameLayout, onProgress: (done: numb
     rested = performance.now();
   }
   onProgress(maps.length, entries.length);
-  return { game: `${game.code} r${game.revision}`, maps, issues: rankIssues(maps, game.primaryMetatiles), seconds: Math.round((performance.now() - t0) / 100) / 10 };
+  return { game: `${game.code} r${game.revision}`, maps, issues: rankIssues(maps, game.primaryMetatiles), shapes: [...book.values()], seconds: Math.round((performance.now() - t0) / 100) / 10 };
 }

@@ -550,7 +550,10 @@ Em vez disso, a verificação foi ter com a ROM.
   por todos os mapas. O jogo fica em pausa; um teste compara RAM, vídeo, save e
   save state antes e depois.
 - **O relatório é só números**: chaves de mapa, números de metatile, medidas.
-  Só sai do aparelho se a pessoa o guardar e o enviar.
+  Descreve cada objeto diferente do jogo uma vez (tamanho, tipo dado pelo jogo,
+  altura e fundo com que foi lido), para se afinarem as regras sem ver nada.
+  Não tem desenhos, silhuetas, texto nem a grelha dos mapas. Só sai do aparelho
+  se a pessoa o guardar e o enviar.
 - **O que a verificação não vê**: se uma coisa é bonita, ou se um H plausível é
   o certo. Qualquer H respeita a vista a 45 graus, por isso essa medida apanha
   erros de construção e não de altura. Zero problemas não quer dizer perfeito.
