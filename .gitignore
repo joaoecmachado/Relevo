@@ -14,5 +14,8 @@ playwright-report/
 *.relevo
 # A única ROM permitida é a demo de primeira parte.
 !public/demo/relevo-demo.gba
+!public/demo/relevo-vila.gba
+!tests/roms/vila-e.gba
+!tests/roms/vila-s.gba
 core/.work/
 core/out/

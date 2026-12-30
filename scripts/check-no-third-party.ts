@@ -156,8 +156,8 @@ const ROMS: [string, string, string][] = [
 ];
 for (const [rel, wantTitle, wantCode] of ROMS) {
   const path = join(root, rel);
-  if (!existsSync(path)) {
-    problems.push(`${rel}: em falta`);
+  if (!existsSync(path) || !tracked.includes(rel)) {
+    problems.push(`${rel}: em falta, ou ignorado pelo git`);
     continue;
   }
   const rom = readFileSync(path);
