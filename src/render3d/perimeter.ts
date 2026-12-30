@@ -8,25 +8,42 @@
  */
 import * as THREE from 'three';
 import type { LayerGrid } from '../ppu/layers';
-import { GRID_COLS, GRID_ROWS, GRID_W, TEX_W } from '../ppu/layers';
+import { GRID_W, TEX_W } from '../ppu/layers';
 import { CELL_BASE, CELL_FIELDS, CELL_PRESENT, CELL_TOP } from '../scene/analysis';
 
-const MAX_QUADS = 16000;
-const WIN_W = GRID_COLS * 8;
-const WIN_H = GRID_ROWS * 8;
+/** Retângulos de parede por camada; chega para uma janela inteira de floresta. */
+const MAX_QUADS = 32768;
 
 export class PerimeterWalls {
   readonly geometry = new THREE.BufferGeometry();
   quads = 0;
 
-  private readonly position = new Float32Array(MAX_QUADS * 4 * 3);
-  private readonly normal = new Float32Array(MAX_QUADS * 4 * 3);
-  private readonly uv = new Float32Array(MAX_QUADS * 4 * 2);
-  private readonly cell = new Float32Array(MAX_QUADS * 4 * 2);
-  private readonly edge = new Float32Array(MAX_QUADS * 4 * 2);
+  // Reservados só quando a camada precisa mesmo de paredes (são uns megabytes).
+  private position!: Float32Array;
+  private normal!: Float32Array;
+  private uv!: Float32Array;
+  private cell!: Float32Array;
+  private edge!: Float32Array;
+  private allocated = false;
+  /** Limites, em píxeis da janela, do que foi descodificado. */
+  private minX = 0;
+  private minY = 0;
+  private maxX = 0;
+  private maxY = 0;
 
   constructor() {
-    const index = new Uint16Array(MAX_QUADS * 6);
+    this.geometry.setDrawRange(0, 0);
+  }
+
+  private allocate(): void {
+    if (this.allocated) return;
+    this.allocated = true;
+    this.position = new Float32Array(MAX_QUADS * 4 * 3);
+    this.normal = new Float32Array(MAX_QUADS * 4 * 3);
+    this.uv = new Float32Array(MAX_QUADS * 4 * 2);
+    this.cell = new Float32Array(MAX_QUADS * 4 * 2);
+    this.edge = new Float32Array(MAX_QUADS * 4 * 2);
+    const index = new Uint32Array(MAX_QUADS * 6);
     for (let i = 0; i < MAX_QUADS; i++) index.set([i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3], i * 6);
     const dyn = (array: Float32Array, size: number) => {
       const attribute = new THREE.BufferAttribute(array, size);
@@ -39,7 +56,6 @@ export class PerimeterWalls {
     this.geometry.setAttribute('uv', dyn(this.uv, 2));
     this.geometry.setAttribute('aCell', dyn(this.cell, 2));
     this.geometry.setAttribute('aEdge', dyn(this.edge, 2));
-    this.geometry.setDrawRange(0, 0);
   }
 
   /**
@@ -47,7 +63,7 @@ export class PerimeterWalls {
    * (qx, qy): devolve o fundo da parede, ou `top` se não houver parede.
    */
   private bottomToward(grid: LayerGrid, cells: Float32Array, qx: number, qy: number, top: number, aBottom: number): number {
-    if (qx < 0 || qy < 0 || qx >= WIN_W || qy >= WIN_H) return top; // fora da janela: a maqueta é cortada antes
+    if (qx < this.minX || qy < this.minY || qx >= this.maxX || qy >= this.maxY) return aBottom; // a borda do que se conhece do mapa
     if (grid.color[qy * TEX_W + qx] === 0) return aBottom;
     const o = ((qy >> 3) * GRID_W + (qx >> 3)) * CELL_FIELDS;
     if (cells[o + CELL_PRESENT] !== 1) return aBottom;
@@ -59,6 +75,11 @@ export class PerimeterWalls {
   }
 
   build(grid: LayerGrid, cells: Float32Array): number {
+    this.allocate();
+    this.minX = grid.x0 * 8;
+    this.minY = grid.y0 * 8;
+    this.maxX = grid.x1 * 8;
+    this.maxY = grid.y1 * 8;
     const { position, normal, uv, cell, edge } = this;
     const color = grid.color;
     let q = 0;
@@ -80,8 +101,8 @@ export class PerimeterWalls {
       q++;
     };
 
-    for (let cy = 0; cy < GRID_ROWS; cy++) {
-      for (let cx = 0; cx < GRID_COLS; cx++) {
+    for (let cy = grid.y0; cy < grid.y1; cy++) {
+      for (let cx = grid.x0; cx < grid.x1; cx++) {
         const o = (cy * GRID_W + cx) * CELL_FIELDS;
         if (cells[o + CELL_PRESENT] !== 1) continue;
         const top = cells[o + CELL_TOP]!;

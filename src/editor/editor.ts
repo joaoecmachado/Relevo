@@ -8,7 +8,7 @@
  */
 import { t } from '../i18n';
 import type { FrameDecoder } from '../ppu/frame';
-import { GRID_COLS, GRID_ROWS, GRID_W, TEX_W } from '../ppu/layers';
+import { cellIndexAt, GRID_W, pixelIndexAt, TEX_W } from '../ppu/layers';
 import { SCREEN_H, SCREEN_W } from '../ppu/snapshot';
 import type { VideoSnapshot } from '../ppu/snapshot';
 import type { Diorama } from '../render3d/diorama';
@@ -69,6 +69,7 @@ export class Editor {
   private readonly uiInput = byId<HTMLInputElement>('in-ui');
   private readonly sunInput = byId<HTMLInputElement>('in-sun');
   private readonly sunElInput = byId<HTMLInputElement>('in-sun-el');
+  private readonly fullMapInput = byId<HTMLInputElement>('in-full-map');
 
   private selection: Selection | null = null;
   private tool: Tool = 'select';
@@ -125,6 +126,13 @@ export class Editor {
     };
     this.sunInput.addEventListener('input', sunChanged);
     this.sunElInput.addEventListener('input', sunChanged);
+    this.fullMapInput.addEventListener('change', () => {
+      const profile = this.deps.profile();
+      if (!profile) return;
+      profile.settings.fullMap = this.fullMapInput.checked;
+      profile.revision++;
+      this.deps.onChange();
+    });
 
     this.pick.addEventListener('pointerdown', (ev) => {
       if (!this.isOpen || ev.button !== 0) return;
@@ -229,9 +237,9 @@ export class Editor {
       const bg = frame.regs.bgs[i]!;
       if (!bg.enabled || bg.affine) continue;
       const grid = frame.grids[i]!;
-      const sx = x + grid.offX;
-      const sy = y + grid.offY;
-      if (grid.color[sy * TEX_W + sx] === 0) continue;
+      // na câmara de perto o ponto pode ficar para lá do ecrã, ou mesmo fora da janela
+      const pixel = pixelIndexAt(grid, x, y);
+      if (pixel < 0 || grid.color[pixel] === 0) continue;
       found.push({ layer: i, depth: bg.priority * 4 + i });
     }
     found.sort((a, b) => a.depth - b.depth);
@@ -245,8 +253,8 @@ export class Editor {
       const role = analysis.roles[layer];
       if (role === 'overlay') return layer;
       if (role === 'world' && analysis.hasUiCells[layer]) {
-        const grid = frame.grids[layer]!;
-        if (analysis.uiCells[layer]![((y + grid.offY) >> 3) * GRID_W + ((x + grid.offX) >> 3)]) return layer;
+        const cell = cellIndexAt(frame.grids[layer]!, x, y);
+        if (cell >= 0 && analysis.uiCells[layer]![cell]) return layer;
       }
     }
     return undefined;
@@ -254,7 +262,8 @@ export class Editor {
 
   private keyAt(layer: number, x: number, y: number): number {
     const grid = this.deps.frame.grids[layer]!;
-    return grid.key[(((y + grid.offY) >> 3) * GRID_W + ((x + grid.offX) >> 3))] ?? 0;
+    const cell = cellIndexAt(grid, x, y);
+    return cell < 0 ? 0 : grid.key[cell]!;
   }
 
   private handlePointer(ev: PointerEvent): void {
@@ -388,8 +397,8 @@ export class Editor {
     if (layer === undefined) return;
     const grid = frame.grids[layer]!;
     let added = 0;
-    for (let cy = 0; cy < GRID_ROWS; cy++) {
-      for (let cx = 0; cx < GRID_COLS; cx++) {
+    for (let cy = grid.sy0; cy < grid.sy1; cy++) {
+      for (let cx = grid.sx0; cx < grid.sx1; cx++) {
         const key = grid.key[cy * GRID_W + cx]!;
         if (!key || profile.get(key)) continue;
         profile.set(key, { h: 0, m: MATERIALS[guessMaterial(grid.color, cx, cy)] ?? 'none' });
@@ -450,6 +459,7 @@ export class Editor {
     this.sunElInput.value = String(Math.round(sunEl));
     byId('out-sun').textContent = `${Math.round(sun) % 360}°`;
     byId('out-sun-el').textContent = `${Math.round(sunEl)}°`;
+    this.fullMapInput.checked = profile?.settings.fullMap ?? false;
     byId('profile-stats').textContent = t('editor.stats', { n: profile?.size ?? 0 });
   }
 
@@ -521,12 +531,12 @@ export class Editor {
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(239, 231, 196, 0.22)';
     ctx.beginPath();
-    for (let cx = 0; cx <= GRID_COLS; cx++) {
+    for (let cx = grid.sx0; cx <= grid.sx1; cx++) {
       const x = Math.round((cx * 8 - grid.offX) * scale) + 0.5;
       ctx.moveTo(x, 0);
       ctx.lineTo(x, h);
     }
-    for (let cy = 0; cy <= GRID_ROWS; cy++) {
+    for (let cy = grid.sy0; cy <= grid.sy1; cy++) {
       const y = Math.round((cy * 8 - grid.offY) * scale) + 0.5;
       ctx.moveTo(0, y);
       ctx.lineTo(w, y);
@@ -536,8 +546,8 @@ export class Editor {
     // marca discreta nos tiles que o perfil ainda não conhece
     ctx.fillStyle = 'rgba(255, 155, 106, 0.85)';
     const dot = Math.max(2, Math.round(scale * 1.2));
-    for (let cy = 0; cy < GRID_ROWS; cy++) {
-      for (let cx = 0; cx < GRID_COLS; cx++) {
+    for (let cy = grid.sy0; cy < grid.sy1; cy++) {
+      for (let cx = grid.sx0; cx < grid.sx1; cx++) {
         const key = grid.key[cy * GRID_W + cx]!;
         if (!key || profile.get(key)) continue;
         ctx.fillRect(Math.round((cx * 8 - grid.offX + 1) * scale), Math.round((cy * 8 - grid.offY + 1) * scale), dot, dot);
@@ -548,8 +558,8 @@ export class Editor {
       // todos os tiles iguais ao escolhido ficam assinalados; o clicado, mais forte
       const selCx = (sel.x + grid.offX) >> 3;
       const selCy = (sel.y + grid.offY) >> 3;
-      for (let cy = 0; cy < GRID_ROWS; cy++) {
-        for (let cx = 0; cx < GRID_COLS; cx++) {
+      for (let cy = grid.sy0; cy < grid.sy1; cy++) {
+        for (let cx = grid.sx0; cx < grid.sx1; cx++) {
           if (grid.key[cy * GRID_W + cx] !== sel.key) continue;
           const strong = cx === selCx && cy === selCy;
           ctx.lineWidth = strong ? line * 1.5 : 1;

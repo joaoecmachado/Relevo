@@ -42,7 +42,8 @@ const profile = {
   version: 1,
   name: 'Relevo Demo',
   rom: { sha256, size: padded.length },
-  settings: {},
+  // a demo escreve o mapa inteiro (64x64 tiles) na VRAM: pode ver-se para lá do ecrã
+  settings: { fullMap: true },
   tiles: body.tiles,
 };
 mkdirSync(join(root, 'src', 'profiles', 'builtin'), { recursive: true });

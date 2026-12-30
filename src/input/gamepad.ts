@@ -5,8 +5,9 @@ export interface GamepadHandlers {
   press(button: Button): void;
   release(button: Button): void;
   toggleView(): void;
+  toggleCamera(): void;
   togglePause(): void;
-  /** Rotação da maqueta com o manípulo direito, em unidades por frame. */
+  /** Rotação da câmara com o manípulo direito, em unidades por frame. */
   orbit(dx: number, dy: number): void;
 }
 
@@ -26,6 +27,7 @@ const MAP: readonly (readonly [number, Button])[] = [
   [15, 'right'],
 ];
 const BUTTON_VIEW = 3;
+const BUTTON_CAMERA = 2;
 const BUTTON_PAUSE = 16;
 const STICK_ON = 0.55;
 const STICK_DEAD = 0.18;
@@ -33,6 +35,7 @@ const STICK_DEAD = 0.18;
 export class GamepadInput {
   private held = new Set<Button>();
   private viewDown = false;
+  private cameraDown = false;
   private pauseDown = false;
   connected = false;
 
@@ -63,6 +66,9 @@ export class GamepadInput {
       const view = pad.buttons[BUTTON_VIEW]?.pressed ?? false;
       if (view && !this.viewDown) this.handlers.toggleView();
       this.viewDown = view;
+      const camera = pad.buttons[BUTTON_CAMERA]?.pressed ?? false;
+      if (camera && !this.cameraDown) this.handlers.toggleCamera();
+      this.cameraDown = camera;
       const pause = pad.buttons[BUTTON_PAUSE]?.pressed ?? false;
       if (pause && !this.pauseDown) this.handlers.togglePause();
       this.pauseDown = pause;

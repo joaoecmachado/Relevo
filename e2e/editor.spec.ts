@@ -15,8 +15,8 @@ function expectOnlyHashesAndParameters(json: NonNullable<Awaited<ReturnType<type
   expect(Object.keys(json.rom)).toEqual(['sha256']);
   expect(json.rom.sha256).toMatch(/^[0-9a-f]{64}$/);
   for (const [key, value] of Object.entries(json.settings ?? {})) {
-    expect(['sunAzimuth', 'sunElevation']).toContain(key);
-    expect(typeof value).toBe('number');
+    expect(['sunAzimuth', 'sunElevation', 'fullMap']).toContain(key);
+    expect(typeof value).toBe(key === 'fullMap' ? 'boolean' : 'number');
   }
   for (const [hash, params] of Object.entries(json.tiles)) {
     expect(hash).toMatch(/^[0-9a-f]{14}$/);

@@ -20,7 +20,7 @@ import { analyzeFrame, isUiSprite, newAnalysis } from './scene/analysis';
 import { builtinProfile } from './scene/builtin';
 import { Profile, ProfileError } from './scene/profile';
 import { defaultSettings, loadSettings, saveSettings } from './settings';
-import type { Quality, Settings } from './settings';
+import type { CameraChoice, Quality, Settings } from './settings';
 import { sha256Hex } from './shared/hash';
 import { confirmDialog } from './ui/confirm';
 import { byId, downloadBytes, pickFile, readFileBytes, setPressed } from './ui/dom';
@@ -103,8 +103,12 @@ export class App {
     localizeDocument();
     this.settings = await loadSettings();
     // ?view=2d|3d fixa a vista inicial desta visita sem mexer no que está guardado
-    const forcedView = new URLSearchParams(location.search).get('view');
+    const query = new URLSearchParams(location.search);
+    const forcedView = query.get('view');
     if (forcedView === '2d' || forcedView === '3d') this.settings.view = forcedView;
+    // e ?camera=follow|model, a câmara
+    const forcedCamera = query.get('camera');
+    if (forcedCamera === 'follow' || forcedCamera === 'model') this.settings.camera = forcedCamera;
     this.drawRulers();
     this.mixer = new InputMixer({
       press: (b) => this.emulator?.press(b),
@@ -135,6 +139,7 @@ export class App {
     });
     this.webgl2 = hasWebgl2();
     this.diorama = this.webgl2 ? Diorama.create(this.screen3d) : null;
+    this.diorama?.setCamera(this.settings.camera);
     this.wireUi();
     this.watchGraphicsContexts();
     this.applySettingsToUi();
@@ -236,6 +241,7 @@ export class App {
     this.lastSerial = staleSerial;
     this.recognizedStreak = 0;
     this.unrecognizedStreak = 0;
+    this.frame.wholeMap = profile.settings.fullMap ?? false;
     this.root.dataset.game = 'running';
     emulator.setVolume(this.settings.volume);
     emulator.resumeAudio();
@@ -252,6 +258,9 @@ export class App {
       if (stored) {
         const profile = Profile.fromJSON(stored);
         profile.romSha256 = sha;
+        // um perfil guardado antes de haver esta definição herda-a do perfil que vem com a app
+        profile.settings.fullMap ??= builtinProfile(sha)?.settings.fullMap;
+        profile.revision = 0;
         return profile;
       }
     } catch {
@@ -403,7 +412,9 @@ export class App {
   private onProfileChanged(): void {
     const session = this.session;
     if (!session) return;
-    this.reanalyze();
+    // se mudou a forma de ler o mapa, o frame é descodificado outra vez
+    if (this.frame.wholeMap !== (session.profile.settings.fullMap ?? false)) this.redecode();
+    else this.reanalyze();
     this.applySun();
     if (session.profile.revision !== session.profileSavedRevision) {
       session.profileSavedRevision = session.profile.revision;
@@ -461,6 +472,7 @@ export class App {
     this.screen3d.addEventListener('webglcontextrestored', () => {
       this.diorama?.dispose();
       this.diorama = Diorama.create(this.screen3d);
+      this.diorama?.setCamera(this.settings.camera);
       this.applyEffects();
       this.applySun();
       this.layoutStage();
@@ -493,6 +505,20 @@ export class App {
 
   private toggleView(): void {
     this.setView(this.settings.view === '3d' ? '2d' : '3d');
+  }
+
+  /** Câmara da vista 3D. A cena é refeita logo, mesmo com o jogo em pausa. */
+  private setCamera(camera: CameraChoice): void {
+    this.settings.camera = camera;
+    saveSettings(this.settings);
+    this.diorama?.setCamera(camera);
+    byId<HTMLSelectElement>('set-camera').value = camera;
+    this.sceneDirty = true;
+    this.editor.onResize();
+  }
+
+  private toggleCamera(): void {
+    this.setCamera(this.settings.camera === 'follow' ? 'model' : 'follow');
   }
 
   private show3d(show: boolean): void {
@@ -535,6 +561,17 @@ export class App {
     if (!this.hasDecodedFrame()) return;
     analyzeFrame(this.frame, this.session!.profile, this.settings.autoGuess, this.analysis);
     this.settleRecognition();
+  }
+
+  /**
+   * Volta a descodificar o frame atual e a analisá-lo: o perfil passou a
+   * dizer (ou deixou de dizer) que o jogo tem o mapa inteiro em memória.
+   */
+  private redecode(): void {
+    this.frame.wholeMap = this.session?.profile.settings.fullMap ?? false;
+    if (!this.hasDecodedFrame() || !this.emulator) return;
+    this.frame.decode(this.emulator.snapshot);
+    this.reanalyze();
   }
 
   /** Há um frame deste jogo já descodificado (e não um resto do jogo anterior). */
@@ -736,7 +773,8 @@ export class App {
     }
     const fpsText = this.settings.showFps ? String(this.fps) : '';
     const quality = this.settings.showFps && this.settings.quality === 'auto' && this.showing3d ? this.autoQuality : '';
-    const key = `${parts.join('|')}|${note}|${fpsText}|${quality}`;
+    const camera = this.showing3d ? this.settings.camera : '';
+    const key = `${parts.join('|')}|${note}|${fpsText}|${quality}|${camera}`;
     if (key === this.statusKey) return;
     this.statusKey = key;
 
@@ -751,6 +789,16 @@ export class App {
       if (className) span.className = className;
       el.append(span);
     };
+    if (camera) {
+      // a câmara muda-se aqui mesmo, sem abrir o menu (em ecrãs de toque não há tecla C)
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.id = 'btn-camera';
+      button.textContent = t('status.camera', { name: t(`camera.${camera}.short`) });
+      button.title = t('status.cameraSwitch');
+      button.addEventListener('click', () => this.toggleCamera());
+      el.append(button);
+    }
     if (emulator.paused) add(t('status.paused'));
     if (this.fastForward) add(t('status.fast'));
     if (fpsText) add(t('status.fps', { n: fpsText }));
@@ -797,6 +845,7 @@ export class App {
     byId<HTMLInputElement>('set-resume').checked = s.autoResume;
     byId<HTMLInputElement>('set-guess').checked = s.autoGuess;
     byId<HTMLSelectElement>('set-quality').value = s.quality;
+    byId<HTMLSelectElement>('set-camera').value = s.camera;
     byId<HTMLInputElement>('fx-shadows').checked = s.fx.shadows;
     byId<HTMLInputElement>('fx-ao').checked = s.fx.ao;
     byId<HTMLInputElement>('fx-reflections').checked = s.fx.reflections;
@@ -897,6 +946,8 @@ export class App {
       this.applyEffects();
       saveSettings(this.settings);
     });
+    const camera = byId<HTMLSelectElement>('set-camera');
+    camera.addEventListener('change', () => this.setCamera(camera.value === 'model' ? 'model' : 'follow'));
     const volume = byId<HTMLInputElement>('set-volume');
     volume.addEventListener('input', () => {
       this.settings.volume = Number(volume.value) / 100;
@@ -941,6 +992,7 @@ export class App {
     installKeyboard({
       ...set('keyboard'),
       toggleView: () => this.toggleView(),
+      toggleCamera: () => this.toggleCamera(),
       togglePause: () => this.togglePause(),
       toggleEditor: () => this.editor.toggle(),
       fastForward: (on) => this.setFastForward(on),
@@ -950,6 +1002,7 @@ export class App {
     this.gamepad = new GamepadInput({
       ...set('gamepad'),
       toggleView: () => this.toggleView(),
+      toggleCamera: () => this.toggleCamera(),
       togglePause: () => this.togglePause(),
       orbit: (dx, dy) => this.diorama?.orbit(dx * 0.03, dy * 0.02),
     });
@@ -1016,12 +1069,15 @@ export class App {
       webgl2: () => this.webgl2,
       has3d: () => this.diorama !== null,
       perf: () => ({ ...this.perf, autoQuality: this.autoQuality, ...(this.diorama?.stats ?? null) }),
+      view3d: () => this.diorama?.view ?? null,
+      setCamera: (camera: CameraChoice) => this.setCamera(camera),
       press: (b: Button) => this.mixer.set('script', b, true),
       release: (b: Button) => this.mixer.set('script', b, false),
       status: () => ({
         game: this.emulator?.hasGame ?? false,
         paused: this.emulator?.paused ?? false,
         view: this.settings.view,
+        camera: this.settings.camera,
         showing3d: this.showing3d,
         recognized: this.analysis.recognized,
         reason: this.analysis.reason,

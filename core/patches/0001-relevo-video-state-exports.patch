@@ -62,7 +62,7 @@
  		renderer->core->addCoreCallbacks(renderer->core, &callbacks);
  	}
  }
-@@ -1216,6 +1226,262 @@
+@@ -1216,6 +1226,293 @@
  }
  
  /*
@@ -81,7 +81,7 @@
 +	uint32_t serial;
 +	uint32_t frameCounter;
 +	uint32_t hasPixels;
-+	uint32_t reserved;
++	uint32_t hasRam;
 +	uint16_t io[RELEVO_IO_WORDS];
 +	uint16_t palette[GBA_SIZE_PALETTE_RAM / 2];
 +	uint16_t oam[GBA_SIZE_OAM / 2];
@@ -89,13 +89,23 @@
 +	uint32_t pixels[GBA_VIDEO_HORIZONTAL_PIXELS * GBA_VIDEO_VERTICAL_PIXELS];
 +};
 +
-+// relevoBack is written by whichever thread runs the core, guarded by a
-+// sequence lock; relevoFront belongs to the browser thread.
++// The console's two work RAMs, as they stood when the same frame finished.
++// Only copied on request.
++struct RelevoRam {
++	uint8_t ewram[GBA_SIZE_EWRAM];
++	uint8_t iwram[GBA_SIZE_IWRAM];
++};
++
++// The *Back structures are written by whichever thread runs the core, guarded
++// by a sequence lock; the *Front ones belong to the browser thread.
 +static struct RelevoSnapshot relevoBack;
 +static struct RelevoSnapshot relevoFront;
++static struct RelevoRam relevoRamBack;
++static struct RelevoRam relevoRamFront;
 +static atomic_uint relevoSeq;
 +static uint32_t relevoSerial = 0;
 +static bool relevoCapturePixels = false;
++static bool relevoCaptureRam = false;
 +static struct VFile* relevoStateVf = NULL;
 +static void* relevoSavedata = NULL;
 +
@@ -115,6 +125,12 @@
 +	memcpy(relevoBack.palette, gba->video.palette, sizeof(relevoBack.palette));
 +	memcpy(relevoBack.oam, gba->video.oam.raw, sizeof(relevoBack.oam));
 +	memcpy(relevoBack.vram, gba->video.vram, sizeof(relevoBack.vram));
++	relevoBack.hasRam = 0;
++	if (relevoCaptureRam && gba->memory.wram && gba->memory.iwram) {
++		memcpy(relevoRamBack.ewram, gba->memory.wram, sizeof(relevoRamBack.ewram));
++		memcpy(relevoRamBack.iwram, gba->memory.iwram, sizeof(relevoRamBack.iwram));
++		relevoBack.hasRam = 1;
++	}
 +	relevoBack.hasPixels = 0;
 +	if (relevoCapturePixels && core == renderer->core && renderer->outputBuffer && sizeof(mColor) == 4 &&
 +	    gOutputBufW == GBA_VIDEO_HORIZONTAL_PIXELS && gOutputBufH == GBA_VIDEO_VERTICAL_PIXELS) {
@@ -152,6 +168,9 @@
 +			continue;
 +		}
 +		memcpy(&relevoFront, &relevoBack, size);
++		if (relevoFront.hasRam) {
++			memcpy(&relevoRamFront, &relevoRamBack, sizeof(relevoRamFront));
++		}
 +		if (atomic_load(&relevoSeq) == before) {
 +			return relevoFront.serial;
 +		}
@@ -174,8 +193,12 @@
 +	relevoCapturePixels = enabled;
 +}
 +
++EMSCRIPTEN_KEEPALIVE void relevoSetCaptureRam(bool enabled) {
++	relevoCaptureRam = enabled;
++}
++
 +// 0 snapshot header, 1 I/O registers, 2 palette, 3 OAM, 4 VRAM, 5 pixels,
-+// 6 last save state, 7 last savedata clone
++// 6 last save state, 7 last savedata clone, 8 captured EWRAM, 9 captured IWRAM
 +EMSCRIPTEN_KEEPALIVE void* relevoPointer(int what) {
 +	switch (what) {
 +	case 0:
@@ -194,6 +217,10 @@
 +		return relevoStateVf ? relevoStateVf->map(relevoStateVf, relevoStateVf->size(relevoStateVf), MAP_READ) : NULL;
 +	case 7:
 +		return relevoSavedata;
++	case 8:
++		return relevoRamFront.ewram;
++	case 9:
++		return relevoRamFront.iwram;
 +	default:
 +		return NULL;
 +	}
@@ -215,6 +242,10 @@
 +		return sizeof(relevoFront.pixels);
 +	case 6:
 +		return relevoStateVf ? relevoStateVf->size(relevoStateVf) : 0;
++	case 8:
++		return relevoFront.hasRam ? sizeof(relevoRamFront.ewram) : 0;
++	case 9:
++		return relevoFront.hasRam ? sizeof(relevoRamFront.iwram) : 0;
 +	default:
 +		return 0;
 +	}

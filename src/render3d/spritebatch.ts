@@ -16,6 +16,7 @@ import { drawSprite } from '../ppu/sprites';
 import type { Sprite } from '../ppu/sprites';
 import type { SceneAnalysis } from '../scene/analysis';
 import { groundHeightAt, isUiSprite } from '../scene/analysis';
+import type { Figure } from '../scene/player';
 
 export const ATLAS_SIZE = 512;
 const MAX_GROUPS = 128;
@@ -42,6 +43,8 @@ export class SpriteBatch {
   readonly blobGeometry = new THREE.BufferGeometry();
   readonly atlas: THREE.DataTexture;
   count = 0;
+  /** As figuras do último frame: onde assentam e que tamanho têm. */
+  readonly figures: Figure[] = [];
 
   private readonly pixels = new Uint32Array(ATLAS_SIZE * ATLAS_SIZE);
   private readonly foot = new Float32Array(MAX_GROUPS * 4 * 3);
@@ -108,6 +111,7 @@ export class SpriteBatch {
     let shelfY = 0;
     let shelfH = 0;
     let count = 0;
+    this.figures.length = 0;
 
     for (const g of groups) {
       if (count >= MAX_GROUPS) break;
@@ -149,6 +153,7 @@ export class SpriteBatch {
         const footZ = g.y0 + ty1 + 1;
         // o chão por baixo dos pés, um pouco para dentro da base da figura
         const ground = groundHeightAt(frame, analysis, footX, footZ - 2);
+        this.figures.push({ x: footX, y: footZ, ground, w: tw, h: th });
         const v = count * 4;
         for (let k = 0; k < 4; k++) {
           this.foot.set([footX, ground, footZ], (v + k) * 3);

@@ -12,8 +12,12 @@ export interface Effects {
   dof: boolean;
 }
 
+/** Câmara da vista 3D: baixa e atrás da personagem, ou a maqueta vista de cima. */
+export type CameraChoice = 'follow' | 'model';
+
 export interface Settings {
   view: '2d' | '3d';
+  camera: CameraChoice;
   autoResume: boolean;
   autoGuess: boolean;
   quality: Quality;
@@ -29,6 +33,7 @@ export function defaultSettings(): Settings {
   const calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   return {
     view: '3d',
+    camera: 'follow',
     autoResume: true,
     autoGuess: true,
     quality: 'auto',
@@ -46,7 +51,9 @@ export async function loadSettings(): Promise<Settings> {
   try {
     const saved = await store.getSetting<Partial<Settings>>(KEY);
     if (saved && typeof saved === 'object') {
-      return { ...base, ...saved, fx: { ...base.fx, ...(saved.fx ?? {}) } };
+      const merged = { ...base, ...saved, fx: { ...base.fx, ...(saved.fx ?? {}) } };
+      if (merged.camera !== 'follow' && merged.camera !== 'model') merged.camera = base.camera;
+      return merged;
     }
   } catch {
     /* sem IndexedDB: ficam as definições por omissão */

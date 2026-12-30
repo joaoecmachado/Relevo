@@ -19,6 +19,7 @@ export interface KeyboardHandlers {
   press(button: Button): void;
   release(button: Button): void;
   toggleView(): void;
+  toggleCamera(): void;
   togglePause(): void;
   toggleEditor(): void;
   fastForward(on: boolean): void;
@@ -50,6 +51,10 @@ export function installKeyboard(handlers: KeyboardHandlers): void {
     // V de "vista". O Tab fica para o que sempre fez: mudar o foco entre controlos.
     if (ev.code === 'KeyV' && active) {
       if (!ev.repeat) handlers.toggleView();
+      return;
+    }
+    if (ev.code === 'KeyC' && active) {
+      if (!ev.repeat) handlers.toggleCamera();
       return;
     }
     if (ev.code === 'KeyP' && active) {

@@ -37,6 +37,12 @@ export interface ProfileSettings {
   sunAzimuth?: number;
   /** Altura do sol acima do horizonte, em graus. */
   sunElevation?: number;
+  /**
+   * O jogo tem o mapa inteiro na memória de vídeo, e não só o que cabe no
+   * ecrã. Só nesse caso se pode mostrar o que fica para lá do ecrã: noutros
+   * jogos, o que lá está são restos do scroll.
+   */
+  fullMap?: boolean;
 }
 
 export interface ProfileJson {
@@ -135,6 +141,7 @@ export class Profile {
     if (typeof st === 'object' && st !== null) {
       if (Number.isFinite(st.sunAzimuth)) profile.settings.sunAzimuth = clamp(Number(st.sunAzimuth), 0, 360);
       if (Number.isFinite(st.sunElevation)) profile.settings.sunElevation = clamp(Number(st.sunElevation), 15, 85);
+      if (typeof st.fullMap === 'boolean') profile.settings.fullMap = st.fullMap;
     }
     for (const [hex, raw] of Object.entries(json.tiles)) {
       if (!KEY_RE.test(hex) || typeof raw !== 'object' || raw === null) continue;

@@ -31,8 +31,13 @@ export type Hooks = {
   profileJson(): { format: string; version: number; rom: { sha256: string }; settings?: Record<string, unknown>; tiles: Record<string, Record<string, unknown>> } | null;
   press(button: string): void;
   release(button: string): void;
+  view3d(): {
+    camera: string; wide: boolean; bounds: number[]; player: { found: boolean; x: number; y: number; vx: number; vy: number };
+    eye: number[]; crane: number; lead: number;
+  } | null;
+  setCamera(camera: 'follow' | 'model'): void;
   status(): {
-    game: boolean; paused: boolean; view: string; showing3d: boolean; recognized: boolean; reason: string;
+    game: boolean; paused: boolean; view: string; camera: string; showing3d: boolean; recognized: boolean; reason: string;
     roles: string[]; coverage: number; uiSprites: number; frame: number; serial: number;
     romSha256: string | null; profileTiles: number; fps: number; mode: number;
   };
@@ -50,6 +55,8 @@ declare global {
  * testes o WebGL corre em software).
  */
 export async function openApp(page: Page, query = '&view=2d'): Promise<void> {
+  // os testes que não dizem que câmara querem ficam com a maqueta
+  if (!query.includes('camera=')) query += '&camera=model';
   await page.goto(`/?hooks=1&lang=pt${query}`);
   await page.waitForFunction(() => window.__relevo !== undefined);
   await page.evaluate(() => window.__relevo.ready());

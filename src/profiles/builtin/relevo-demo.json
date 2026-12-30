@@ -6,7 +6,9 @@
   "sha256": "f964bd47af4941e416c388b47b0811dab5a877aa86f9207052a81ee124401d6e",
   "size": 40224
  },
- "settings": {},
+ "settings": {
+  "fullMap": true
+ },
  "tiles": {
   "1d4c5f431fac17": {
    "h": 0,
