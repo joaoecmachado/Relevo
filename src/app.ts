@@ -149,8 +149,13 @@ export class App {
     window.addEventListener('resize', () => this.layoutStage());
 
     this.installTestHooks();
-    this.setStatus('status.preparing');
     requestAnimationFrame((now) => this.tick(now));
+    if (!this.webgl2) {
+      // nada para preparar: sem WebGL 2 o emulador não chega a arrancar
+      this.setStatus('status.noWebgl');
+      return;
+    }
+    this.setStatus('status.preparing');
     try {
       await this.ensureEmulator();
       this.setStatus('status.ready');
@@ -714,7 +719,7 @@ export class App {
 
   // ----------------------------------------------------------------- estado
 
-  private setStatus(key: 'status.preparing' | 'status.ready'): void {
+  private setStatus(key: 'status.preparing' | 'status.ready' | 'status.noWebgl'): void {
     this.statusEl.textContent = t(key);
     this.statusKey = key;
   }
@@ -1002,7 +1007,7 @@ export class App {
       app: this,
       version: APP_VERSION,
       language,
-      ready: () => this.ensureEmulator().then(() => true),
+      ready: () => (this.webgl2 ? this.ensureEmulator().then(() => true) : Promise.resolve(false)),
       openRom: (bytes: ArrayLike<number>, resume?: boolean) => this.openRom(Uint8Array.from(bytes), { resume }),
       exportSave: async () => Array.from((await this.exportSaveBytes()) ?? []),
       importSave: async (bytes: ArrayLike<number>, acceptMismatch?: boolean) =>
