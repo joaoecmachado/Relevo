@@ -362,6 +362,14 @@ tiles, onde um teste confirma que a imagem é igual, pixel a pixel, à do core.
   confirma que o site arranca assim.
 - **Um segundo fluxo** (`rebuild.yml`) recompila o core e a demo a partir do
   código e corre os testes com o core acabado de compilar. Não publica.
+- **Resultados no GitHub** (30 de dezembro de 2026): os dois fluxos passaram.
+  A demo recompilada no runner saiu igual, byte a byte, à do repositório. O
+  core recompilado com a imagem oficial do emsdk saiu diferente do do
+  repositório (mas igual entre duas execuções) e passou os 24 testes de ponta
+  a ponta; fica guardado como artefacto dessa execução. O arquivo do código do
+  mGBA descarregado no runner não tinha o SHA-256 registado, por isso o guião
+  passou a obter o código por `git`, pelo hash do commit.
+- Alterações só a documentação (`*.md`, `docs/`) não voltam a publicar o site.
 - **Testes de ponta a ponta** (`e2e/`), todos contra a build de produção e só
   com a demo de primeira parte: saves (guardar, recarregar, importar,
   comparar; ROM errada; ficheiros danificados; autosave), descodificação

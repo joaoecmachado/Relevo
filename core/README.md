@@ -73,7 +73,14 @@ não são os mesmos**: o `mgba.worker.mjs` sai igual, o `mgba.js` e o
 `mgba.wasm` saem diferentes. O fluxo `Reconstruir a partir do código` do
 GitHub Actions compila com essa imagem a cada alteração nesta pasta, mostra os
 dois conjuntos de hashes, corre todos os testes de ponta a ponta com o core
-acabado de compilar (passam) e guarda-o como artefacto da execução.
+acabado de compilar (passam) e guarda-o como artefacto da execução. Em duas
+execuções seguidas essa compilação deu sempre:
+
+```
+18a9a2a4ca7f11c5704ec6ad6ef06df53d2d61a7f184b77a6b68c88ad31ba06b  mgba.js
+8c6cc78a4fe4156172f1020b3b864e2b5d2f6661957fd27399e46bc29bac78f1  mgba.wasm
+f9d85088300f426840d943ab408effb26c2e7e520c30c1296075f2bf7d99247f  mgba.worker.mjs
+```
 
 O fork usa o Emscripten 7 no seu próprio Dockerfile. A versão 3.1.52 foi
 escolhida por ser a que o ambiente onde o Relevo foi desenvolvido conseguia

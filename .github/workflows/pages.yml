@@ -3,6 +3,10 @@ name: Testes e publicação
 on:
   push:
     branches: [main]
+    # só documentação: não há nada de novo para testar nem publicar
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   pull_request:
   workflow_dispatch:
 
