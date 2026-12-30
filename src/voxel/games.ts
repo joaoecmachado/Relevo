@@ -30,6 +30,8 @@ export interface GameLayout {
   paletteUnfaded: number;
   paletteFaded: number;
   weather: number;
+  /** Raio de luz, em píxeis, para cada nível de escuridão das grutas; o nível 0 é às claras. */
+  darkness: readonly number[];
   primaryTiles: number;
   primaryMetatiles: number;
   primaryPalettes: number;
@@ -53,6 +55,7 @@ const F: Common = {
   paletteUnfaded: 0x020371f8,
   paletteFaded: 0x020375f8,
   weather: 0x02037f34,
+  darkness: [0, 72, 56, 40, 24],
   primaryTiles: 640,
   primaryMetatiles: 640,
   primaryPalettes: 7,
@@ -73,6 +76,7 @@ const E: Common = {
   paletteUnfaded: 0x02037714,
   paletteFaded: 0x02037b14,
   weather: 0x02038454,
+  darkness: [0, 72, 64, 56, 48, 40, 32, 24, 8],
   primaryTiles: 512,
   primaryMetatiles: 512,
   primaryPalettes: 6,
@@ -93,6 +97,7 @@ const S: Common = {
   paletteUnfaded: 0x0202eac8,
   paletteFaded: 0x0202eec8,
   weather: 0x0202f7e8,
+  darkness: [0, 72, 56, 40, 24],
   primaryTiles: 512,
   primaryMetatiles: 512,
   primaryPalettes: 6,

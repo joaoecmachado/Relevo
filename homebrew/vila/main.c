@@ -560,6 +560,13 @@ int main(void) {
 	dma(ObjTiles, (void*) 0x06010000, ObjTileBytes);
 	dma(FontTiles, (void*) 0x06008000, FontTileBytes);
 	clear_text();
+	/* janela 0 sempre ligada e do tamanho do ecrã, como nos jogos que se imitam */
+	REG16(0x04000048) = 0x1F1F;
+	REG16(0x0400004A) = 0x0101;
+	REG16(0x04000040) = 0x00FF;
+	REG16(0x04000044) = 0x00FF;
+	REG16(0x04000042) = 0xFFFF;
+	REG16(0x04000046) = 0xFFFF;
 	REG_BG0CNT = BGCNT(0, 2, 31, 0);
 	REG_BG1CNT = BGCNT(1, 0, 29, 0);
 	REG_BG2CNT = BGCNT(2, 0, 28, 0);
@@ -600,6 +607,6 @@ int main(void) {
 		u16 v = gCameraOffset.yPix + gCameraPanY + 8;
 		REG_BG1HOFS = REG_BG2HOFS = REG_BG3HOFS = h;
 		REG_BG1VOFS = REG_BG2VOFS = REG_BG3VOFS = v;
-		REG_DISPCNT = g.help ? DCNT_MODE0 | DCNT_BG0 : DCNT_MODE0 | DCNT_OBJ_1D | DCNT_BG0 | DCNT_BG1 | DCNT_BG2 | DCNT_BG3 | DCNT_OBJ;
+		REG_DISPCNT = g.help ? DCNT_MODE0 | DCNT_BG0 : DCNT_MODE0 | DCNT_OBJ_1D | DCNT_BG0 | DCNT_BG1 | DCNT_BG2 | DCNT_BG3 | DCNT_OBJ | 0x6000;
 	}
 }

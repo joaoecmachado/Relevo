@@ -236,6 +236,7 @@ export class BuiltMap {
     readonly cells: Uint16Array,
     readonly region: PaddedRegion,
     readonly pair: Pair,
+    private readonly borderIds: number[],
   ) {
     this.shapes = analyze(region, pair.atlas.art);
     pair.atlas.refreshGround();
@@ -254,6 +255,32 @@ export class BuiltMap {
   cull(rect: GroundRect, current: boolean): number {
     const local = { x0: rect.x0, z0: rect.z0, x1: rect.x1, z1: rect.z1 };
     return this.inside.cull(local) + (current ? this.border.cull(local) : 0);
+  }
+
+  private borderMix: Map<number, number> | null = null;
+  /** Cor média, em luz linear, do bloco que se repete fora do mapa. */
+  averageBorder(palette: ArrayLike<number>, out: THREE.Color): void {
+    if (!this.borderMix) {
+      this.borderMix = new Map();
+      for (const id of this.borderIds) {
+        for (let i = 0; i < CELL * CELL; i++) {
+          const c = this.pair.atlas.art.color(id, i);
+          this.borderMix.set(c, (this.borderMix.get(c) ?? 0) + 1);
+        }
+      }
+    }
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let n = 0;
+    for (const [index, count] of this.borderMix) {
+      const c = palette[index]!;
+      r += (((c & 31) / 31) ** 2.2) * count;
+      g += ((((c >> 5) & 31) / 31) ** 2.2) * count;
+      b += ((((c >> 10) & 31) / 31) ** 2.2) * count;
+      n += count;
+    }
+    if (n) out.setRGB(r / n, g / n, b / n);
   }
 
   /** Altura do terreno (ou da água) num ponto do mapa, em píxeis; null fora dele. */

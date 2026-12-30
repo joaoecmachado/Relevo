@@ -80,7 +80,7 @@ uniform float uShadowOn;
 uniform float uShadowTexel;
 uniform float uTime;
 uniform vec3 cameraPosition;
-uniform float uGloom;
+uniform float uGloom; // raio de luz numa gruta às escuras, 0 = sem escuridão
 
 vec3 toLinear(vec3 c) { return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878); }
 vec3 toScreen(vec3 c) { return max(1.055 * pow(max(c, 0.0), vec3(0.416666667)) - 0.055, 0.0); }
@@ -108,7 +108,7 @@ vec3 finish(vec3 color, vec3 world) {
   float far = distance(world, cameraPosition);
   color = mix(color, uFogColor, smoothstep(uFogRange.x, uFogRange.y, far) * 0.92);
   // grutas sem luz: só se vê à volta da personagem
-  if (uGloom > 0.0) color *= mix(1.0, smoothstep(76.0, 40.0, length(world.xz * vec2(1.0, 1.15))), uGloom);
+  if (uGloom > 0.0) color *= smoothstep(uGloom + 26.0, uGloom - 4.0, length(world.xz));
   return toScreen(color);
 }
 `;
@@ -295,7 +295,7 @@ void main() {
   color = mix(color, uFogColor, fresnel * 0.55);
   float glint = pow(max(dot(reflect(-uSunDir, n), eye), 0.0), 90.0);
   color += uSunColor * glint * 0.5 * smoothstep(0.62, 0.8, a * 0.6 + b * 0.5);
-  outColor = vec4(finish(color, vWorld), mix(1.0, 0.7 - fresnel * 0.2, uReflect));
+  outColor = vec4(finish(color, vWorld), uGloom > 0.0 ? 1.0 : mix(1.0, 0.7 - fresnel * 0.2, uReflect));
 }
 `;
 
@@ -457,6 +457,31 @@ void main() {
 `;
 
 // ---------------------------------------------------------- fundo e imagem
+
+export const APRON_VERTEX = /* glsl */ `
+precision highp float;
+uniform mat4 modelMatrix;
+uniform mat4 viewMatrix;
+uniform mat4 projectionMatrix;
+in vec3 position;
+out vec3 vWorld;
+void main() {
+  vec4 world = modelMatrix * vec4(position, 1.0);
+  vWorld = world.xyz;
+  gl_Position = projectionMatrix * viewMatrix * world;
+}
+`;
+export const APRON_FRAGMENT = /* glsl */ `
+${PRECISION}
+${LIGHT}
+uniform vec3 uColor;
+in vec3 vWorld;
+out vec4 outColor;
+void main() {
+  // um pouco mais escuro do que ao sol: é a copa de uma floresta vista de longe
+  outColor = vec4(finish(uColor * lightAt(vWorld, vec3(0.0, 1.0, 0.0)) * 0.8, vWorld), 1.0);
+}
+`;
 
 export const SKY_FRAGMENT = /* glsl */ `
 precision highp float;

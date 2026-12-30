@@ -75,6 +75,35 @@ describe('memória', () => {
     expect(detectGame(new Uint8Array(10))).toBeNull();
   });
 
+  it('lê a posição, a câmara e a escuridão das grutas; recusa RAM incoerente', () => {
+    const { rom, game } = open(ROMS.F);
+    const ewram = new Uint8Array(0x40000);
+    const iwram = new Uint8Array(0x8000);
+    const bus = new Bus(rom, ewram, iwram);
+    const poke = (address: number, value: number, bytes: number) => {
+      const memory = address >>> 24 === 2 ? ewram : iwram;
+      const at = address & (address >>> 24 === 2 ? 0x3ffff : 0x7fff);
+      for (let i = 0; i < bytes; i++) memory[at + i] = (value >> (i * 8)) & 0xff;
+    };
+    const save = 0x02025500;
+    const header = mapHeaderAddress(bus, game, 0, TOWN);
+    for (let i = 0; i < 0x1c; i++) poke(game.mapHeader + i, bus.u8(header + i), 1);
+    poke(game.mainState + 4, game.overworld | 1, 4);
+    poke(game.backupLayout, 40 + 15, 4);
+    poke(game.backupLayout + 4, 36 + 14, 4);
+    poke(game.save, save, 4);
+    poke(save, 19, 2);
+    poke(save + 2, 15, 2);
+    poke(game.cameraPan + 2, 32, 2);
+    expect(readField(bus, game)).toMatchObject({ playerX: 19, playerY: 15, camX: 12 * 16, camY: 8 * 16 + 40, darkness: 0, mapType: 1, sprites: [] });
+    // às escuras, o jogo diz por níveis quanto se vê à volta da personagem
+    poke(save + 0x30, 4, 1);
+    expect(readField(bus, game)).toMatchObject({ darkness: 24 });
+    poke(save + 0x30, 0, 1);
+    poke(game.backupLayout, 99, 4);
+    expect(readField(bus, game)).toBe('map');
+  });
+
   it('com a RAM a zeros não há mundo', () => {
     const { bus, game } = open(ROMS.F);
     expect(readField(bus, game)).toBe('not-overworld');

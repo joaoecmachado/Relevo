@@ -188,6 +188,9 @@ interface Known {
   period: number;
 }
 
+/** Filas a partir das quais uma coluna estreita já não é um objeto só. */
+const TOWER = 5;
+
 class Placer {
   private readonly out: Placement[] = [];
   /** Filas já vistas em objetos completos: servem os que a margem corta. */
@@ -332,6 +335,10 @@ class Placer {
     if (!door && gw <= 4 && this.placeStack(group, rows, gw, gh)) return;
     if (!door && this.isMass(group, gw, gh)) {
       this.massOf(group);
+      return;
+    }
+    if (!door && gw <= 3 && gh >= TOWER) {
+      this.deferred.push({ group, rows });
       return;
     }
     this.placeOne(group, rows, gw, gh, door);
@@ -570,24 +577,33 @@ class Placer {
     return false;
   }
 
-  /** Coluna cortada pela margem: as bases encontram-se pelas filas já conhecidas. */
+  /**
+   * Coluna cortada pela margem, ou alta demais para ser uma coisa só: de baixo
+   * para cima, cada fila já conhecida diz que objeto é e onde tem a base.
+   */
   private placeCut(group: Group, rows: Int16Array[]): void {
-    const { h } = this.region;
-    const gw = rows[0]!.length;
-    for (let i = rows.length - 1; i >= 0; i--) {
+    let placed = 0;
+    for (let i = rows.length - 1; i >= 0; ) {
       const known = this.known.get(rows[i]!.join());
-      if (!known) continue;
-      this.mark(group.cells);
-      // a primeira base para sul, mesmo que fique logo a seguir à margem
-      for (let y = group.y0 + i + known.phase + known.period * 4; y >= group.y0; y -= known.period) {
-        if (y > group.y1 + known.phase || y >= h) continue;
-        this.out.push({ stamp: known.stamp, x: group.x0, y });
+      if (!known) {
+        i--;
+        continue;
       }
+      const base = i + known.phase;
+      if (group.y0 + base < this.region.h) this.out.push({ stamp: known.stamp, x: group.x0, y: group.y0 + base });
+      placed++;
+      i = base - known.period;
+    }
+    if (placed) {
+      this.mark(group.cells);
       return;
     }
-    if (this.isMass(group, gw, rows.length)) this.massOf(group);
+    const gw = rows[0]!.length;
+    // sem nada conhecido, uma coluna alta fica como sebe: nunca como uma torre
+    if (rows.length >= TOWER || this.isMass(group, gw, rows.length)) this.massOf(group);
     else this.placeOne(group, rows, gw, rows.length, false);
   }
+
   /** A fila logo acima (-1) ou abaixo (1) do grupo é de um mapa com outros tiles? */
   private unknownBeside(g: Group, side: -1 | 1): boolean {
     const { w, h, unknown } = this.region;

@@ -490,6 +490,13 @@ vale isto.
   cor aparecem sem refazer malhas.
 - **O que tapa a personagem fica rendilhado** à volta dela, em vez de mover a
   câmara.
+- **A escuridão das grutas lê-se do nível que o jogo guarda**, com o raio de
+  cada nível. A primeira versão deduzia-a dos registos de janela, que estes
+  jogos têm sempre ligados: no primeiro teste com um cartucho a sério, a vila
+  apareceu às escuras. O homebrew da vila passou a ligar a mesma janela, para
+  os testes apanharem este tipo de engano.
+- **O mundo construído não acaba num corte**: há chão até ao horizonte, da cor
+  média da moldura do mapa, e a névoa fecha antes do fim.
 - **Combates, menus e título ficam em 2D.** As caixas de texto do mundo
   desenham-se nítidas por cima.
 
@@ -542,8 +549,10 @@ Sem rodeios.
 
 ### Não foi testado
 
-- **A vista em voxels num jogo comercial.** Foi construída e testada só com o
-  homebrew da vila, que imita a disposição de memória. O leitor 2D foi usado
+- **A vista em voxels num jogo comercial**, a não ser por capturas de quem pediu
+  o projeto: a primeira, num iPhone, mostrou o mapa, as casas e a personagem
+  nos sítios certos (e a escuridão a mais, já corrigida). Os testes automáticos
+  usam só o homebrew da vila, que imita a disposição de memória. O leitor 2D foi usado
   por quem pediu o projeto, num iPhone, com um cartucho seu, e funcionou.
 - **Nenhum outro jogo além das demos**, por regra do projeto. O descodificador tem
   código para tiles de 8 bits por pixel, fundos com rotação e escala, janelas,

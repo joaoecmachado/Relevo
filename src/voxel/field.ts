@@ -43,6 +43,8 @@ export interface FieldState {
   /** Célula do jogador. */
   playerX: number;
   playerY: number;
+  /** Raio de luz à volta da personagem numa gruta às escuras; 0 = tudo à vista. */
+  darkness: number;
   /** Paleta dos sprites do tempo (chuva, neve), ou -1. */
   weatherPalette: number;
   /** Personagens e efeitos presos ao mundo. */
@@ -91,6 +93,7 @@ export function readField(bus: Bus, game: GameLayout): FieldState | FieldFailure
     camY,
     playerX: posX,
     playerY: posY,
+    darkness: game.darkness[bus.u8(save + 0x30)] ?? 0,
     weatherPalette: weatherSpritePalette(bus, game),
     sprites: [],
   };

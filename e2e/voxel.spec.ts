@@ -83,6 +83,21 @@ test.describe('voxels', () => {
     if (typeof p.field === 'string') throw new Error(p.field);
     expect(p.field.sprites.filter((s) => s.player)).toHaveLength(1);
     expect(p.field.sprites.filter((s) => s.object)).toHaveLength(4);
+    // à luz do dia vê-se até às bordas (os jogos têm sempre uma janela de ecrã ligada; não é uma gruta)
+    const shot = (await page.locator('#voxels').screenshot()).toString('base64');
+    const corners = await page.evaluate(async (png) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(image, 0, 0);
+      return [[0.04, 0.5], [0.96, 0.5], [0.5, 0.96], [0.2, 0.3]].map(([x, y]) => {
+        const d = ctx.getImageData(Math.round(image.width * x!), Math.round(image.height * y!), 12, 12).data;
+        return d.reduce((n, v, i) => n + (i % 4 === 3 ? 0 : v), 0) / (12 * 12 * 3);
+      });
+    }, shot);
+    for (const light of corners) expect(light).toBeGreaterThan(50);
     // enche o palco todo, e não só o retângulo 3:2
     const box = await page.evaluate(() => [document.getElementById('voxels')!.clientWidth, document.getElementById('stage')!.clientWidth]);
     expect(box[0]).toBe(box[1]);

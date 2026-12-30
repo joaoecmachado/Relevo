@@ -14,10 +14,10 @@ import { readField } from './field';
 import type { FieldSprite, FieldState } from './field';
 import type { GameLayout } from './games';
 import { WATER_DROP } from './geometry';
-import { connectionOrigin, isIndoor, liveCells, readMap, romCells } from './maps';
+import { borderCell, connectionOrigin, isIndoor, liveCells, readMap, romCells } from './maps';
 import type { MapInfo } from './maps';
 import { buildRegion } from './region';
-import { BLOB_FRAGMENT, BLOB_VERTEX, FIGURE_DEPTH_FRAGMENT, FIGURE_FRAGMENT, FIGURE_VERTEX, FULLSCREEN_VERTEX, POST_FRAGMENT, SKY_FRAGMENT } from './shaders';
+import { APRON_FRAGMENT, APRON_VERTEX, BLOB_FRAGMENT, BLOB_VERTEX, FIGURE_DEPTH_FRAGMENT, FIGURE_FRAGMENT, FIGURE_VERTEX, FULLSCREEN_VERTEX, POST_FRAGMENT, SKY_FRAGMENT } from './shaders';
 import { decodePalettes, decodeTiles, MetatileTable } from './tileset';
 import { BuiltMap, LAYER_MAIN, LAYER_MIRROR, LAYER_SHADOW, LAYER_WATER, Pair } from './world';
 
@@ -58,6 +58,8 @@ export class VoxelView {
   private readonly spritePaletteTex: THREE.DataTexture;
   private readonly figures: { geometry: THREE.InstancedBufferGeometry; pos: THREE.InstancedBufferAttribute; rect: THREE.InstancedBufferAttribute; tile: THREE.InstancedBufferAttribute };
   private readonly mirrored: VoxelView['figures'];
+  private readonly apron: THREE.Mesh;
+  private readonly apronColor = new THREE.Color();
 
   private bus: Bus | null = null;
   private game: GameLayout | null = null;
@@ -152,6 +154,14 @@ export class VoxelView {
         uVignette: { value: 0.2 },
       },
     });
+    // chão para lá do que está construído, da cor média da moldura do mapa
+    const plane = new THREE.BufferGeometry();
+    plane.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-6000, 0, -6000, -6000, 0, 6000, 6000, 0, 6000, 6000, 0, -6000]), 3));
+    plane.setIndex([0, 1, 2, 0, 2, 3]);
+    this.apron = new THREE.Mesh(plane, new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: APRON_VERTEX, fragmentShader: APRON_FRAGMENT, uniforms: { ...this.shared, uColor: { value: this.apronColor } } }));
+    this.apron.frustumCulled = false;
+    this.scene.add(this.apron);
+
     this.screen.mesh = new THREE.Mesh(triangle, this.sky);
     this.screen.mesh.frustumCulled = false;
     this.screen.scene.add(this.screen.mesh);
@@ -284,7 +294,7 @@ export class VoxelView {
     this.refreshColours(snapshot);
     this.placeCamera(field);
     this.fillFigures(field);
-    this.gloom = isGloomy(snapshot) ? 1 : 0;
+    this.gloom = field.darkness;
     return field;
   }
 
@@ -304,12 +314,18 @@ export class VoxelView {
   private build(bus: Bus, game: GameLayout, map: MapInfo, cells: Uint16Array): BuiltMap {
     const t0 = performance.now();
     const old = this.maps.get(map.key);
-    const built = new BuiltMap(map, cells, buildRegion(bus, game, map, cells, MARGIN), this.pairOf(bus, game, map));
+    const built = new BuiltMap(map, cells, buildRegion(bus, game, map, cells, MARGIN), this.pairOf(bus, game, map), this.borderOf(bus, game, map));
     old?.dispose();
     this.maps.set(map.key, built);
     this.buildMs = performance.now() - t0;
     this.culledAt.count = -1;
     return built;
+  }
+
+  private borderOf(bus: Bus, game: GameLayout, map: MapInfo): number[] {
+    const ids: number[] = [];
+    for (let y = 0; y < map.border.h; y++) for (let x = 0; x < map.border.w; x++) ids.push(borderCell(bus, game, map, x, y) & 0x3ff);
+    return ids;
   }
 
   private selectMap(bus: Bus, game: GameLayout, field: FieldState, key: string): boolean {
@@ -387,6 +403,7 @@ export class VoxelView {
     const live = current!.pair.atlas;
     live.setTiles(snapshot.vram, 1024);
     live.setPalette(snapshot.pal);
+    current!.averageBorder(snapshot.pal, this.apronColor);
     const used = new Set(this.placed.map((p) => p.built.pair.atlas));
     for (const atlas of used) {
       if (atlas === live) continue;
@@ -518,7 +535,10 @@ export class VoxelView {
     this.lightSetup(tilt);
 
     const fog = this.fx.fog && !dark;
-    (shared.uFogRange!.value as THREE.Vector2).set(fog ? distance * 1.55 : 1e6, fog ? distance * 3.4 : 2e6);
+    // o mundo construído acaba umas dezenas de células para lá da personagem: a névoa fecha antes
+    (shared.uFogRange!.value as THREE.Vector2).set(fog ? distance + 230 : 1e6, fog ? distance + 700 : 2e6);
+    this.apron.visible = !dark;
+    this.apron.position.y = -focus.y * rise - (WATER_DROP + 2) * rise;
     shared.uGloom!.value = this.gloom;
     this.peek(rise);
 
@@ -645,13 +665,6 @@ function same(a: Uint16Array, b: Uint16Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
-}
-
-/** Gruta às escuras: o jogo tapa os fundos com uma janela à volta da personagem. */
-function isGloomy(snapshot: VideoSnapshot): boolean {
-  const { io } = snapshot;
-  const windowOn = (io[0]! & 0x2000) !== 0;
-  return windowOn && (io[0x4a >> 1]! & 0x1e) === 0 && (io[0x48 >> 1]! & 0x0e) !== 0;
 }
 
 function makeShadowTarget(size: number): THREE.WebGLRenderTarget {
