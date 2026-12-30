@@ -50,6 +50,7 @@ game's memory. Your games stay on your device.*
 | A, B | `X`, `Z` | botão da direita, botão de baixo |
 | L, R | `A`, `S` | botões de ombro |
 | Start, Select | `Enter`, `Backspace` | Start, Select |
+| Ligar e desligar o som | `M` | altifalante, ao lado do menu |
 | Alternar 2D e 3D | `V` | botão de cima |
 | Inclinação da câmara | `C`, ou arrastar no ecrã | manípulo direito |
 | Pausa | `P` | botão central |

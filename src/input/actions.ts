@@ -2,10 +2,10 @@
 import type { Button } from '../core/emulator';
 import { BUTTONS } from '../core/emulator';
 
-export type AppAction = 'fast' | 'rewind' | 'save' | 'load' | 'view' | 'camera' | 'pause' | 'menu' | 'fullscreen' | 'editor';
+export type AppAction = 'fast' | 'rewind' | 'save' | 'load' | 'view' | 'camera' | 'pause' | 'mute' | 'menu' | 'fullscreen' | 'editor';
 export type Action = Button | AppAction;
 
-export const APP_ACTIONS: readonly AppAction[] = ['fast', 'rewind', 'save', 'load', 'view', 'camera', 'pause', 'menu', 'fullscreen', 'editor'];
+export const APP_ACTIONS: readonly AppAction[] = ['fast', 'rewind', 'save', 'load', 'view', 'camera', 'pause', 'mute', 'menu', 'fullscreen', 'editor'];
 export const ACTIONS: readonly Action[] = [...BUTTONS, ...APP_ACTIONS];
 
 export const isButton = (action: Action): action is Button => (BUTTONS as readonly string[]).includes(action);
@@ -17,7 +17,7 @@ export type PadBinds = Partial<Record<Action, number>>;
 export const DEFAULT_KEYS: Readonly<Record<Action, string>> = {
   up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
   a: 'KeyX', b: 'KeyZ', l: 'KeyA', r: 'KeyS', start: 'Enter', select: 'Backspace',
-  fast: 'Space', rewind: 'KeyR', save: 'F2', load: 'F4', view: 'KeyV', camera: 'KeyC', pause: 'KeyP', menu: 'Escape', fullscreen: 'KeyF', editor: 'KeyE',
+  fast: 'Space', rewind: 'KeyR', save: 'F2', load: 'F4', view: 'KeyV', camera: 'KeyC', pause: 'KeyP', mute: 'KeyM', menu: 'Escape', fullscreen: 'KeyF', editor: 'KeyE',
 };
 
 // O botão da direita é o A da consola e o de baixo o B, como no aparelho.

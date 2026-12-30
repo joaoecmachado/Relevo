@@ -63,6 +63,7 @@
               <button type="button" class="seg-btn" id="btn-2d" aria-pressed="true">2D</button>
               <button type="button" class="seg-btn" id="btn-3d" aria-pressed="false">3D</button>
             </div>
+            <button type="button" class="btn btn-icon sound" id="btn-mute" aria-pressed="false" data-i18n-aria="action.mute" aria-label="Sem som"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="speaker" d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path class="on" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11" /><path class="off" d="M16 9.5l5 5M21 9.5l-5 5" /></svg></button>
             <button type="button" class="btn" id="btn-pause" data-i18n="action.pause">Pausa</button>
             <button type="button" class="btn" id="btn-fullscreen" data-i18n="action.fullscreen">Ecrã inteiro</button>
             <button type="button" class="btn" id="btn-menu" aria-haspopup="dialog" data-i18n="action.menu">Menu</button>
@@ -188,6 +189,7 @@
           <button type="button" class="key key-shoulder" data-ctl="r" data-btn="r" aria-label="R">R</button>
           <div class="quick" data-ctl="quick-left">
             <button type="button" class="key key-icon" id="q-menu" data-i18n-aria="action.menu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg></button>
+            <button type="button" class="key key-icon sound" id="q-mute" aria-pressed="false" data-i18n-aria="action.mute" aria-label="Sem som"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="speaker" d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path class="on" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11" /><path class="off" d="M16 9.5l5 5M21 9.5l-5 5" /></svg></button>
           </div>
           <div class="quick" data-ctl="quick-right">
             <button type="button" class="key key-icon" id="q-rewind" data-i18n-aria="action.rewind" aria-label="Voltar atrás"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5l-8 7 8 7zM12 5l-8 7 8 7z" /></svg></button>
@@ -250,6 +252,7 @@
             <label class="check"><input type="checkbox" id="set-rewind" checked /> <span data-i18n="menu.rewind">Poder voltar atrás (guarda os últimos segundos em memória)</span></label>
             <label class="check"><input type="checkbox" id="set-resume" checked /> <span data-i18n="menu.autoResume">Retomar onde fiquei ao abrir um jogo</span></label>
             <h3 data-i18n="menu.sound">Som</h3>
+            <label class="check"><input type="checkbox" id="set-muted" /> <span data-i18n="action.mute">Sem som</span></label>
             <div class="field">
               <label class="field-label" for="set-volume" data-i18n="menu.volume">Volume</label>
               <div class="field-row">

@@ -43,7 +43,7 @@ import { listMaps, survey } from './voxel/survey';
 import type { SurveyResult } from './voxel/survey';
 import { VoxelView } from './voxel/view';
 
-export const APP_VERSION = '0.7.0';
+export const APP_VERSION = '0.7.1';
 const AUTOSAVE_MS = 15_000;
 const DEMO_URL = './demo/relevo-vila.gba';
 
@@ -339,7 +339,7 @@ export class App {
     this.autoPaused = false;
     this.setFast(false);
     this.applyCheats();
-    emulator.setVolume(this.settings.volume);
+    this.applySound();
     emulator.resumeAudio();
     this.applySun();
     this.showScreen('play');
@@ -518,6 +518,27 @@ export class App {
     this.emulator?.resume();
     this.emulator?.resumeAudio();
     this.refreshButtons();
+  }
+
+  private get silent(): boolean {
+    return this.settings.muted || this.settings.volume === 0;
+  }
+
+  /** Põe o volume no emulador e o mesmo estado nos três sítios onde se pode mudar. */
+  private applySound(): void {
+    this.emulator?.setVolume(this.silent ? 0 : this.settings.volume);
+    for (const id of ['q-mute', 'btn-mute']) setPressed(byId(id), this.silent);
+    byId<HTMLInputElement>('set-muted').checked = this.silent;
+  }
+
+  private setMuted(muted: boolean): void {
+    this.settings.muted = muted;
+    // ligar o som com o volume no zero não ligava nada
+    if (!muted && this.settings.volume === 0) this.settings.volume = defaultSettings().volume;
+    byId<HTMLInputElement>('set-volume').value = String(Math.round(this.settings.volume * 100));
+    byId('out-volume').textContent = String(Math.round(this.settings.volume * 100));
+    this.applySound();
+    saveSettings(this.settings);
   }
 
   private setFast(on: boolean): void {
@@ -1489,6 +1510,7 @@ export class App {
     value('set-filter', s.filter);
     value('set-volume', Math.round(s.volume * 100));
     byId('out-volume').textContent = String(Math.round(s.volume * 100));
+    this.applySound();
     value('set-tilt', s.tilt);
     byId('out-tilt').textContent = `${s.tilt}°`;
     value('set-light', s.light);
@@ -1520,6 +1542,7 @@ export class App {
       case 'view': return this.toggleView();
       case 'camera': return this.toggleCamera();
       case 'pause': return this.togglePause();
+      case 'mute': return this.setMuted(!this.silent);
       case 'menu': return this.menu.open();
       case 'fullscreen': return this.toggleFullscreen();
       case 'editor': return this.session?.voxelGame ? undefined : this.editor.toggle();
@@ -1547,6 +1570,11 @@ export class App {
     on('q-menu', () => {
       if (!this.padEditing) this.menu.open();
     });
+    on('btn-mute', () => this.setMuted(!this.silent));
+    on('q-mute', () => {
+      if (!this.padEditing) this.setMuted(!this.silent);
+    });
+    byId<HTMLInputElement>('set-muted').addEventListener('change', (ev) => this.setMuted((ev.target as HTMLInputElement).checked));
     on('m-2d', () => this.setView('2d'));
     on('m-3d', () => this.setView('3d'));
     on('m-library', () => void this.leaveGame());
@@ -1664,7 +1692,8 @@ export class App {
     });
     bindRange('set-volume', 'out-volume', '', (v) => {
       this.settings.volume = v / 100;
-      this.emulator?.setVolume(this.settings.volume);
+      this.settings.muted = false; // mexer no volume é querer ouvir
+      this.applySound();
     });
     bindRange('set-tilt', 'out-tilt', '°', (v) => {
       this.settings.tilt = v;

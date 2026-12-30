@@ -480,6 +480,7 @@ a:hover {
 /* num telemóvel ao alto não cabe tudo: a velocidade e a pausa já se veem no jogo */
 @media (max-width: 40rem) {
   .bar .status,
+  .bar #btn-mute,
   .bar-title {
     display: none;
   }
@@ -881,7 +882,32 @@ textarea {
   height: calc(2.6rem * var(--s));
 }
 
+/* altifalante: com ondas quando há som, com uma cruz quando não */
+.sound .off,
+.sound[aria-pressed='true'] .on {
+  display: none;
+}
+.sound[aria-pressed='true'] .off {
+  display: inline;
+}
+.btn-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 2.5rem;
+  padding: 0;
+}
+.btn-icon svg {
+  width: 1.35rem;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
 .quick {
+  /* em ecrãs baixos o canto vazio da cruzeta passava-lhes por cima */
+  z-index: 1;
   display: flex;
   gap: 0.5rem;
 }
@@ -1033,11 +1059,13 @@ textarea {
   }
 
   .pad [data-ctl='quick-left'] {
-    left: calc(50% - 4.6rem);
+    left: auto;
+    right: calc(50% + 0.25rem);
   }
 
   .pad [data-ctl='quick-right'] {
-    right: calc(50% - 4.6rem);
+    left: calc(50% + 0.25rem);
+    right: auto;
   }
 
   .pad [data-ctl='dpad'] {

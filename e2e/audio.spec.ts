@@ -51,6 +51,7 @@ test('o som do jogo chega ao browser e obedece ao volume', async ({ page }) => {
     return (window.__relevo.app.debug.emulator as unknown as { mod: { SDL2?: Sdl } }).mod.SDL2?.audioContext?.state === 'running';
   });
 
+  test.setTimeout(120_000);
   // do título para o jogo: ainda nada tocou
   await page.waitForTimeout(600);
   await tapRealTime(page, 'start', 90, 1400);
@@ -79,4 +80,26 @@ test('o som do jogo chega ao browser e obedece ao volume', async ({ page }) => {
   await page.waitForTimeout(300);
   const muted = await saveBeep();
   expect(muted, 'com o volume a zero não há sinal').toBeLessThan(0.002);
+
+  // o botão de som volta a ligá-lo, desliga-o e fica guardado
+  const button = page.locator('#btn-mute');
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  expect(await saveBeep(), 'ligado outra vez, ouve-se').toBeGreaterThan(0.02);
+  await page.keyboard.press('KeyM');
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  expect(await saveBeep(), 'sem som não há sinal').toBeLessThan(0.002);
+  await openMenu(page, 'game');
+  await expect(page.locator('#set-muted')).toBeChecked();
+  await expect(page.locator('#set-volume')).toHaveValue('80');
+  // mexer no volume é querer ouvir
+  await page.locator('#set-volume').fill('60');
+  await expect(page.locator('#set-muted')).not.toBeChecked();
+  await page.locator('#set-muted').check();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400); // a escrita na base de dados não é imediata
+  await openApp(page);
+  await bootRom(page, DEMO_ROM);
+  await expect(page.locator('#btn-mute')).toHaveAttribute('aria-pressed', 'true');
 });

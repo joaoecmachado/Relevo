@@ -31,6 +31,8 @@ export interface Settings {
   fx: Effects;
   showFps: boolean;
   volume: number;
+  /** Sem som, sem perder o volume escolhido. */
+  muted: boolean;
   /** null = decidir pelo tipo de dispositivo */
   showPad: boolean | null;
   speed: number;
@@ -62,6 +64,7 @@ export function defaultSettings(): Settings {
     fx: { shadows: true, ao: true, reflections: true, wind: !calm, fog: true, dof: true },
     showFps: false,
     volume: 0.8,
+    muted: false,
     showPad: null,
     speed: 3,
     rewind: true,
