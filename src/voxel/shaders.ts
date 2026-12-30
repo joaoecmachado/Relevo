@@ -58,8 +58,9 @@ void main() {
   if (part == 0) outColor = low.a > 0.5 ? low : backdrop;
   else if (part == 1) outColor = high.a > 0.5 ? high : low.a > 0.5 ? low : backdrop;
   else {
-    bool ground = ((texelFetch(uGround, slot, 0).r >> uint(q)) & 1u) == 1u;
-    outColor = high.a > 0.5 ? high : ground || floorColor ? vec4(0.0) : low;
+    uint known = texelFetch(uGround, slot, 0).r;
+    bool ground = known < 16u && (((known >> uint(q)) & 1u) == 1u || floorColor);
+    outColor = high.a > 0.5 ? high : ground ? vec4(0.0) : low;
   }
 }
 `;

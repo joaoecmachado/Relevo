@@ -556,6 +556,56 @@ const lab = newMap('oficina', LAB_W, LAB_H);
   });
 }
 
+/**
+ * Os escritórios: divisórias com as cores do chão, que é como estes jogos fazem
+ * gabinetes e labirintos, e uma sala que não chega ao limite do mapa. Não se
+ * chega lá a pé: abre-se pela verificação dos mapas.
+ */
+const OFFICE_W = 24, OFFICE_H = 21;
+const office = newMap('escritorios', OFFICE_W, OFFICE_H);
+{
+  const { ground: g, objects: o, cells } = office;
+  const B = 9;
+  const at = (x: number, y: number) => cells[y * OFFICE_W + x]!;
+  const solid = (x: number, y: number, w = 1, h = 1) => { for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) at(x + i, y + j).solid = true; };
+  const [X0, Y0, X1, Y1] = [2, 2, 22, 19];
+  for (let y = 0; y < OFFICE_H * 16; y++) for (let x = 0; x < OFFICE_W * 16; x++) {
+    const j = y - Y0 * 16;
+    if (x < X0 * 16 || x >= X1 * 16 || j < 0 || y >= Y1 * 16) g.set(x, y, B, 5); // fora da sala: uma cor só
+    else if (j < 48) g.set(x, y, B, j < 2 || j === 43 ? 1 : j < 8 ? 3 : j > 43 ? (j > 46 ? 3 : 4) : j > 36 ? 13 : 2);
+    else g.set(x, y, B, x % 16 === 0 || y % 16 === 0 ? 4 : (x + y) % 16 === 5 ? 3 : 2);
+  }
+  for (let y = 0; y < OFFICE_H; y++) for (let x = 0; x < OFFICE_W; x++) if (x < X0 || x >= X1 || y < Y0 + 3 || y >= Y1) solid(x, y);
+  /** Divisória para o lado: 8 linhas de cimo, sobre a célula de trás, e 21 de frente da cor do chão. */
+  const across = (x: number, y: number, w: number) => {
+    const base = (y + 1) * 16;
+    o.rect(x * 16, base - 29, w * 16, 13, B, 2);
+    o.rect(x * 16, base - 29, w * 16, 1, B, 1), o.rect(x * 16, base - 28, w * 16, 6, B, 3), o.rect(x * 16, base - 22, w * 16, 1, B, 1);
+    g.rect(x * 16, base - 16, w * 16, 16, B, 2);
+    g.rect(x * 16, base - 4, w * 16, 3, B, 13), g.rect(x * 16, base - 1, w * 16, 1, B, 1);
+    solid(x, y, w);
+  };
+  /** Divisória para norte: a mesma grossura, vista de topo. */
+  const down = (x: number, y: number, h: number) => {
+    o.rect(x * 16, y * 16, 8, h * 16, B, 3);
+    o.rect(x * 16, y * 16, 1, h * 16, B, 1), o.rect(x * 16 + 7, y * 16, 1, h * 16, B, 1);
+    solid(x, y, 1, h);
+  };
+  across(2, 10, 5), across(9, 10, 6), across(17, 10, 5);
+  down(8, 5, 5), down(15, 5, 5);
+  across(5, 15, 4), down(9, 13, 3);
+  across(14, 14, 3), across(17, 17, 4), down(17, 14, 3);
+  // uma secretária em cada gabinete
+  for (const [x, y] of [[4, 7], [11, 7], [18, 7]] as const) {
+    o.rect(x * 16 - 1, y * 16 - 3, 34, 19, B, 1), o.rect(x * 16, y * 16 - 2, 32, 9, B, 12), o.rect(x * 16, y * 16 + 8, 32, 7, B, 13);
+    solid(x, y, 2);
+  }
+  cells.forEach((c, n) => {
+    const x = (n % OFFICE_W) * 16, y = Math.floor(n / OFFICE_W) * 16;
+    for (let j = 0; j < 16 && !c.over; j++) for (let i = 0; i < 16; i++) if (o.get(x + i, y + j)) { c.over = !c.solid; break; }
+  });
+}
+
 // ---------------------------------------------------------------- metatiles
 
 class Tileset {
@@ -585,6 +635,7 @@ const secondaryTown = new Tileset(PRIMARY, PRIMARY);
 const secondaryRoute = new Tileset(PRIMARY, PRIMARY);
 const secondaryRoom = new Tileset(PRIMARY, PRIMARY);
 const secondaryLab = new Tileset(PRIMARY, PRIMARY);
+const secondaryOffice = new Tileset(PRIMARY, PRIMARY);
 
 /** Entrada de tilemap do quadrante (qx, qy) de uma célula. */
 function entryOf(c: Canvas, x0: number, y0: number, secondary: Tileset): { entry: number; second: boolean } {
@@ -634,6 +685,7 @@ const gridTown = slice(town, secondaryTown);
 const gridRoute = slice(route, secondaryRoute);
 const gridRoom = slice(room, secondaryRoom);
 const gridLab = slice(lab, secondaryLab);
+const gridOffice = slice(office, secondaryOffice);
 // moldura do mapa: um bloco de 2x2 com a árvore do interior da floresta
 const borderTown = [gridTown[2 * W + 0]!, gridTown[2 * W + 1]!, gridTown[3 * W + 0]!, gridTown[3 * W + 1]!];
 // fora da sala não há nada: um metatile vazio, sólido
@@ -732,7 +784,7 @@ const words = (b: number[]) => Array.from({ length: b.length / 4 }, (_, i) => (b
 const pal16 = (p: string[] | undefined) => Array.from({ length: 16 }, (_, i) => (p?.[i] ? rgb15(p[i]!) : 0));
 const pals = Array.from({ length: 16 }, (_, i) => pal16(PALS[i])).flat();
 
-const sets: [string, Tileset, boolean][] = [['Primary', primary, true], ['Town', secondaryTown, false], ['Route', secondaryRoute, true], ['Room', secondaryRoom, false], ['Lab', secondaryLab, false]];
+const sets: [string, Tileset, boolean][] = [['Primary', primary, true], ['Town', secondaryTown, false], ['Route', secondaryRoute, true], ['Room', secondaryRoom, false], ['Lab', secondaryLab, false], ['Office', secondaryOffice, false]];
 for (const [name, set, compressed] of sets) {
   if (set.metatiles.length === 0) { set.metatiles.push(new Array(8).fill(0)); set.attributes.push(0); }
   if (set.tiles.length === 0) set.tiles.push(new Uint8Array(64));
@@ -746,7 +798,7 @@ for (const [name, set, compressed] of sets) {
   c += `const u32 TileBytes${name} = ${raw.length};\n`;
 }
 c = c.replace('#include "vila.h"\n', `#include "vila.h"\nconst u16 Palettes[] = {${pals.join(',')}};\n`);
-for (const [name, grid, map, border, set] of [['Town', gridTown, town, borderTown, 'Town'], ['Route', gridRoute, route, borderRoute, 'Route'], ['Room', gridRoom, room, borderRoom, 'Room'], ['Lab', gridLab, lab, borderRoom, 'Lab']] as const) {
+for (const [name, grid, map, border, set] of [['Town', gridTown, town, borderTown, 'Town'], ['Route', gridRoute, route, borderRoute, 'Route'], ['Room', gridRoom, room, borderRoom, 'Room'], ['Lab', gridLab, lab, borderRoom, 'Lab'], ['Office', gridOffice, office, borderRoom, 'Office']] as const) {
   arr('u16', `Grid${name}`, grid);
   arr('u16', `Border${name}`, [...border]);
   c += `const struct MapLayout Layout${name} = {${map.w}, ${map.h}, Border${name}, Grid${name}, &TilesetPrimary, &Tileset${set}, 2, 2};\n`;
@@ -785,5 +837,5 @@ function png(path: string, map: MapDef): void {
   const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2;
   writeFileSync(path, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
 }
-for (const m of [town, route, room, lab]) png(join(out, `preview-${m.name}.png`), m);
+for (const m of [town, route, room, lab, office]) png(join(out, `preview-${m.name}.png`), m);
 console.log(sets.map(([n, s]) => `${n}: ${s.tiles.length} tiles, ${s.metatiles.length} metatiles`).join('; '));

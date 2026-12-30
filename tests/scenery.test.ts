@@ -236,3 +236,109 @@ describe('segunda volta', () => {
     expect(kinds(s)).toEqual({ 'round 1x1': 6 });
   });
 });
+
+/** O terceiro relatório: divisórias, enchimento e peças que se perdiam. */
+describe('terceira volta', () => {
+  const offices = () => {
+    const scene = new Scene(26, 22, true);
+    scene.hall(1, 1, 24, 20);
+    // três gabinetes: uma parede comprida com braços para norte, e um canto solto
+    scene.across(3, 10, 12);
+    scene.down(8, 5, 5);
+    scene.down(15, 5, 6);
+    scene.across(19, 8, 3);
+    scene.down(22, 6, 3);
+    scene.across(4, 16, 4);
+    return scene;
+  };
+
+  it('divisórias da cor do chão ficam de pé, todas com a mesma altura', () => {
+    const s = offices().study();
+    const walls = s.shapes.placements.filter((p) => p.stamp.rise);
+    expect(walls.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(walls.map((p) => p.stamp.rise))).toEqual(new Set([21]));
+    expect(s.shapes.placements.filter((p) => !p.stamp.rise)).toEqual([]);
+    expect(Array.from(s.shapes.kind).filter((k) => k === MASS)).toHaveLength(0);
+    // a frente, que tem as cores do chão, faz parte da peça
+    expect(s.shapes.kind[10 * 26 + 5]).toBe(OBJECT);
+    for (const p of walls) expect(buildStamp(p.stamp, s.art, palette).height).toBe(21);
+    expect(faults(s)).toEqual([]);
+  });
+
+  it('uma secretária encostada a uma divisória não faz das outras divisórias', () => {
+    const scene = offices();
+    const desk = (x: number, y: number) => {
+      scene.paint(scene.over, x * 16, y * 16, 32, 16, (i, j) => (i === 0 || i === 31 || j === 0 || j === 15 || j === 7 ? 14 : j < 7 ? 12 : 9));
+      scene.block(x, y, 2, 1);
+    };
+    desk(9, 7);
+    desk(4, 11); // encostada à frente da parede comprida
+    desk(12, 14);
+    const s = scene.study();
+    const loose = s.shapes.placements.find((p) => p.x === 12 && p.y === 14)!;
+    expect(loose.stamp.rise).toBeUndefined();
+    expect(buildStamp(loose.stamp, s.art, palette).height).toBeLessThan(15);
+    expect(faults(s).filter((f) => !f.startsWith('guess'))).toEqual([]);
+  });
+
+  it('o que enche o que está fora da sala não é parede, seja de que cor for', () => {
+    const s = offices().study();
+    expect(s.shapes.walls).toHaveLength(24);
+    expect(new Set(s.shapes.walls.map((c) => c.to - c.from))).toEqual(new Set([3]));
+  });
+
+  it('um tapete ou uma sombra no chão não se levantam', () => {
+    const scene = new Scene(20, 16, true);
+    scene.hall(1, 1, 18, 14);
+    // sombra ao lado de um armário: as juntas continuam lá, mais escuras
+    scene.shelf(5, 8, 3);
+    scene.paint(scene.ground, 8 * 16, 8 * 16, 16, 16, (i, j) => (i === 0 || j === 0 ? 4 : 2));
+    scene.block(8, 8, 1, 1);
+    const s = scene.study();
+    expect(s.shapes.placements.every((p) => p.x + p.stamp.w <= 8)).toBe(true);
+  });
+
+  it('uma mata cortada pelo limite do mapa são árvores, e nada se perde', () => {
+    const scene = new Scene(30, 24);
+    scene.wood(0, -2, 6, 9);
+    scene.house(12, 9, 5, 5);
+    scene.wood(16, -3, 5, 8);
+    const s = scene.study();
+    let lost = 0;
+    for (let i = 0; i < 30 * 24; i++) if (scene.solid[i] && s.shapes.kind[i] === 0) lost++;
+    expect(lost).toBe(0);
+    const trees = s.shapes.placements.filter((p) => p.stamp.kind === 'round');
+    expect(trees.length).toBeGreaterThanOrEqual(6 * 8);
+    expect(trees.every((p) => p.stamp.w === 2 && p.stamp.h <= 4)).toBe(true);
+    expect(faults(s).filter((f) => f.startsWith('flat'))).toEqual([]);
+  });
+
+  it('o pé de uma árvore é dela, mesmo que noutros sítios haja mais árvores por baixo', () => {
+    const scene = new Scene(26, 26);
+    scene.wood(2, 1, 4, 8);
+    // um pé muito mais estreito do que a copa
+    const s0 = scene;
+    for (const x of [14, 18, 22]) for (const y of [2, 8, 14]) s0.tree(x, y);
+    const s = s0.study();
+    expect(kinds(s)).toEqual({ 'round 2x3': 4 * 8 + 9 });
+  });
+
+  it('três células seguidas a ocupar chão não são um poste', () => {
+    const scene = new Scene(16, 14);
+    scene.paint(scene.over, 6 * 16, 4 * 16, 14, 48, (i, j) => (i === 0 || i === 13 || j === 0 || j === 47 ? 14 : j < 16 ? 12 : 13));
+    scene.block(6, 4, 1, 3);
+    const s = scene.study();
+    expect(s.shapes.placements).toHaveLength(1);
+    expect(buildStamp(s.shapes.placements[0]!.stamp, s.art, palette).height).toBeLessThan(24);
+    expect(faults(s)).toEqual(['guess 6,6']); // a altura não se vê em lado nenhum
+  });
+
+  it('uma casa não ocupa o caminho ao lado, mesmo que uma copa lhe toque', () => {
+    const scene = new Scene(22, 16);
+    scene.house(5, 5, 6, 4);
+    // folhagem que passa por cima do caminho, encostada à parede
+    scene.paint(scene.over, 11 * 16, 5 * 16, 32, 64, (i, j) => ((i + j) % 9 === 0 ? 5 : 6));
+    const s = scene.study();
+    expect(kinds(s)).toEqual({ 'box 6x4': 1 });
+  });
+});

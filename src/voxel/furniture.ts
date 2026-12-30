@@ -61,6 +61,10 @@ export function furnitureModel(image: StampImage, art: MetatileArt, palette: Arr
   // o chão livre começa aqui: atrás disto há parede, ou alguém pode passar
   const wall = stamp.wallRows * CELL - (stamp.inset ?? 0);
   const free = freeLines(image, columns, wall || image.h - stamp.solidRows * CELL);
+  if (stamp.rise) {
+    for (const runs of columns) for (const run of runs) stand(run, stamp.rise, wall);
+    return { columns, left, h: image.h, sure: true };
+  }
   const parts = segments(columns, wall > 0 ? 4 : 7, free);
   let sure = true;
   for (const [from, to] of parts) {
@@ -76,6 +80,58 @@ export function furnitureModel(image: StampImage, art: MetatileArt, palette: Arr
   }
   for (const [from, to] of parts) deepen(columns.slice(from, to), wall, free.slice(from, to));
   return { columns, left, h: image.h, sure };
+}
+
+/** Põe ao alto um troço de divisória: a altura é a de todas, o resto é a grossura. */
+function stand(run: Run, rise: number, wall: number): void {
+  const length = run.foot - run.top;
+  run.height = Math.min(rise, length);
+  run.back = run.top + run.height;
+  // desenhada só de frente, ou só o cimo dela (a do lado sul da sala): um murete com fundo
+  if (run.foot - run.back < 4) run.back = run.foot - 6;
+  if (wall > 0) run.back = Math.max(run.back, Math.min(wall, run.foot));
+}
+
+/**
+ * A altura das divisórias de um grupo. As que correm para os lados mostram o
+ * cimo e a frente inteira: tirando a grossura, que é a das que correm para
+ * norte, o que sobra é a altura. Devolve 0 se não houver nenhuma dessas, e os
+ * metatiles em que essas estão desenhadas (os do que lhes está encostado não).
+ */
+export function partitionHeight(image: StampImage, thick: number): { rise: number; width: number; ids: Set<number> } {
+  const votes = new Map<number, number>();
+  const spans: { length: number; from: number; to: number }[] = [];
+  const ids = new Set<number>();
+  let last = -1;
+  let since = 0;
+  const count = (to: number) => {
+    // só conta se durar: uma ponta ou um canto não são uma parede
+    if (last <= 0 || to - since < CELL * 0.75) return;
+    votes.set(last, (votes.get(last) ?? 0) + to - since);
+    spans.push({ length: last, from: since, to });
+  };
+  for (let x = image.left; x < image.right; x++) {
+    const runs = runsOf(image, x);
+    const run = runs[runs.length - 1];
+    const length = run ? run.foot - run.top : -1;
+    if (length === last) continue;
+    count(x);
+    [last, since] = [length, x];
+  }
+  count(image.right);
+  const least = (thick || 8) + 8;
+  const [best] = [...votes].filter(([l]) => l >= least && l <= CELL * 3.5).sort((a, b) => b[1] - a[1]);
+  if (!best) return { rise: 0, width: 0, ids };
+  const { stamp } = image;
+  for (const { length, from, to } of spans) {
+    if (length !== best[0]) continue;
+    for (let x = from; x < to; x += CELL / 2) {
+      const runs = runsOf(image, x);
+      const run = runs[runs.length - 1]!;
+      for (let y = run.top; y < run.foot + CELL - 1; y += CELL) ids.add(stamp.ids[Math.floor(Math.min(y, run.foot - 1) / CELL) * stamp.w + Math.floor(x / CELL)]!);
+    }
+  }
+  return { rise: Math.min(36, best[0] - (thick || 8)), width: best[1], ids };
 }
 
 /** Altura do tampo num ponto do desenho, e até onde ele vai para trás e para a frente. */

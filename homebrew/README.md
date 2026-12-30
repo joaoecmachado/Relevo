@@ -46,7 +46,7 @@ não foi testado.
 
 ## Relevo Vila (`vila/`)
 
-Uma vila, uma estrada e uma sala, para testar a vista em voxels sem nenhum
+Uma vila, uma estrada, uma sala, uma oficina e uns escritórios, para testar a vista em voxels sem nenhum
 jogo comercial. Guarda os mapas, os tilesets e as personagens em memória com
 a mesma disposição que os jogos de aventura que o leitor reconhece. O mesmo
 código compila em três variantes (`F`, `E` e `S`), uma por disposição: a `F`

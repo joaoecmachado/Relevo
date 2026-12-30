@@ -209,7 +209,7 @@ test.describe('voxels', () => {
 
     await openMenu(page, 'about');
     await page.click('#survey-run');
-    await expect(page.locator('#survey-line')).toContainText('4 ', { timeout: 60_000 });
+    await expect(page.locator('#survey-line')).toContainText('5 ', { timeout: 60_000 });
     await expect(page.locator('#survey-save')).toBeVisible();
     await expect(page.locator('#survey-list li')).toHaveCount(0);
 

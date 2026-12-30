@@ -114,6 +114,7 @@ export class PairAtlas {
       if (this.art.decided(id)) this.frozen[id] = 1;
       let bits = 0;
       for (let q = 0; q < 4; q++) if (this.art.isGround(id, q)) bits |= 1 << q;
+      if (this.frozen[id] && this.art.isOpaque(id)) bits = 16;
       this.groundBytes[id] = bits;
     }
     this.ground.needsUpdate = true;

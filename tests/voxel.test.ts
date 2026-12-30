@@ -24,6 +24,7 @@ const ROUTE = 1;
 const ROOM = 2;
 /** A oficina: um exemplar de cada feitio de móvel. */
 const LAB = 3;
+const OFFICE = 4;
 
 function open(path: string) {
   const rom = new Uint8Array(readFileSync(join(root, path)));
@@ -230,7 +231,7 @@ describe.each(Object.entries(ROMS))('disposição %s', (_, path) => {
   });
 
   it('a vistoria não encontra nada nos mapas de teste, e encontra o que se estragar', () => {
-    for (const num of [TOWN, ROUTE, ROOM, LAB]) {
+    for (const num of [TOWN, ROUTE, ROOM, LAB, OFFICE]) {
       const { region, shapes, art, palette } = study(num);
       const { findings, pieces } = inspect(region, shapes, art, palette);
       expect(findings, `mapa ${num}`).toEqual([]);
@@ -246,12 +247,12 @@ describe.each(Object.entries(ROMS))('disposição %s', (_, path) => {
 
   it('percorre todos os mapas do jogo a partir da ROM', async () => {
     const entries = listMaps(bus, game);
-    expect(entries.map((e) => e.map.key)).toEqual(['0.0', '0.1', '0.2', '0.3']);
+    expect(entries.map((e) => e.map.key)).toEqual(['0.0', '0.1', '0.2', '0.3', '0.4']);
     const seen: number[] = [];
     const result = (await survey(bus, game, (done) => seen.push(done), () => false))!;
-    expect(result.maps).toHaveLength(4);
+    expect(result.maps).toHaveLength(5);
     expect(result.issues).toEqual([]);
-    expect(seen[seen.length - 1]).toBe(4);
+    expect(seen[seen.length - 1]).toBe(5);
     // cada objeto diferente vem descrito uma vez, só com medidas
     const table = result.shapes.find((o) => o.map === '0.3' && o.x === 9 && o.y === 5)!;
     expect(table).toMatchObject({ kind: 'furniture', cells: [3, 2, 1, 0], sure: true, n: 1 });

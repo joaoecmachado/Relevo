@@ -138,6 +138,27 @@ export class Scene {
     this.paint(this.ground, x * 16, y * 16, w * 16, wall * 16, (_, j) => (j < 3 ? 14 : j > wall * 16 - 7 ? 8 : 15));
     this.block(x, y, w, wall);
   }
+  /** Chão aos quadrados, com as juntas mais escuras, e fora dele uma cor que não é preto. */
+  hall(x: number, y: number, w: number, h: number, wall = 3): void {
+    this.room(x, y, w, h, wall);
+    this.paint(this.ground, 0, 0, this.w * 16, this.h * 16, (i, j) => (i >= x * 16 && j >= y * 16 && i < (x + w) * 16 && j < (y + h) * 16 ? 0 : 11));
+    this.paint(this.ground, x * 16, (y + wall) * 16, w * 16, (h - wall) * 16, (i, j) => (i % 16 === 0 || j % 16 === 0 ? 2 : 1));
+  }
+  /**
+   * Divisória a correr para o lado, com a base na linha `y`: 8 píxeis de cimo e
+   * 21 de frente. A frente é da cor do chão, e o cimo cai na célula de trás.
+   */
+  across(x: number, y: number, w: number): void {
+    const Y = (y + 1) * 16;
+    this.paint(this.over, x * 16, Y - 29, w * 16, 13, (_, j) => (j === 0 || j === 7 ? 14 : j < 7 ? 13 : 1));
+    this.paint(this.ground, x * 16, Y - 16, w * 16, 16, (_, j) => (j > 13 ? 8 : 1));
+    this.block(x, y, w, 1);
+  }
+  /** Divisória a correr para norte: uma faixa de 8 píxeis, vista de topo. */
+  down(x: number, y: number, h: number): void {
+    this.paint(this.over, x * 16, y * 16, 8, h * 16, (i) => (i === 0 || i === 7 ? 14 : 13));
+    this.block(x, y, 1, h);
+  }
   shelf(x: number, y: number, w: number, layer = this.over): void {
     this.paint(layer, x * 16, y * 16 - 14, w * 16, 29, (i, j) => (i % 32 === 0 || i % 32 === 31 || j === 0 || j === 28 || j === 10 ? 8 : j < 10 ? 13 : (i >> 2) % 3 === 0 ? 12 : (i >> 2) % 3 === 1 ? 7 : 10));
     this.block(x, y, w, 1);

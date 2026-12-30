@@ -193,6 +193,9 @@ jogo fez na sessão original.
 - **A tecla que alterna 2D/3D é o `V`** (de "vista"). A primeira escolha foi
   o Tab, mas isso tirava o Tab a quem navega pelos controlos com o teclado.
   Os botões 2D/3D da barra fazem o mesmo, e num comando é o botão de cima.
+- **Tirar o som é um botão à vista**, e não só uma barra no menu: ao lado do menu
+  nos botões do ecrã, na barra de cima no computador, e a tecla `M`. Fica
+  guardado e não mexe no volume escolhido; mexer no volume volta a ligar o som.
 - Em ecrãs pequenos a base fica por baixo do ecrã do jogo: cruzeta e L à
   esquerda, A, B e R à direita, Select e Start ao centro. Deitado, os botões
   ficam por cima das margens. Sem jogo aberto não há botões de jogo.
@@ -608,6 +611,47 @@ mapas piores e uma causa grande que a verificação não apontava:
 - **O que se repete por mais de metade da parede é papel**, mesmo que um móvel
   solto tenha o mesmo tile por trás.
 
+### O terceiro relatório
+
+As salas ficaram muito melhor (rocha dentro de casa de 6920 para 4661 células, a
+sala com que se começou sem nenhuma; torres de 145 para 19; o que se vê a 45 graus
+diferente do desenho de 156 para 0). Mas também mostrou um erro novo e duas
+coisas que ninguém tinha visto:
+
+- **Um erro meu: peças que se perdiam.** Os grupos misturados passaram a ser
+  tratados no fim, e o que eles voltavam a adiar já ninguém ia buscar. Em três
+  mapas eram blocos de 200 a 300 células, uma mata inteira, deitados no chão.
+  Agora volta-se a passar por essa fila.
+- **Uma mata cortada pelo limite do mapa** nunca mostra uma copa inteira, e
+  acabava como sebe. Se as filas se repetem e deixam ver chão entre elas, cada
+  árvore é o que há entre dois pés.
+- **Divisórias.** Gabinetes, labirintos e corredores são uma rede de paredes
+  finas, e saía dali um monte de alturas diferentes, plantas, ou um bloco de
+  terreno. Reconhecem-se pelas que correm para norte: uma faixa estreita sempre
+  da mesma largura. A altura vem daí: numa que corre para o lado vê-se o cimo e
+  a frente, e o cimo tem a mesma grossura. Fica a rede toda com uma altura só.
+- **Paredes com as cores do chão.** Pelas medidas, a frente de muitas dessas
+  divisórias está pintada com as cores do piso, e por isso era tomada por piso:
+  ficava só o cimo, rente ao chão. O que as distingue é faltar-lhes o desenho do piso (juntas,
+  riscas) no sítio onde ele devia estar. Uma sombra também muda essas cores, mas
+  só para mais escuro.
+- **O enchimento à volta de uma sala nem sempre é preto.** Um metatile quase liso,
+  que nunca se pisa e que chega à borda do mapa, conta como vazio. É a
+  explicação mais provável para sete andares iguais não terem parede nenhuma
+  (vazio e parede juntos dão uma coluna alta demais); o próximo relatório diz.
+- **O pé de uma árvore é dela** mesmo que noutros sítios do mapa essa árvore tenha
+  outra por baixo.
+- **Uma casa acaba onde deixa de ocupar chão**, mesmo que uma copa lhe toque.
+- **A verificação era dura demais num ponto**: contava como estorvo o que o
+  próprio jogo desenha por cima de quem passa (a ponta de uma árvore, um beiral)
+  e a porta de uma casa. Deixou de contar. Os números do próximo relatório não
+  se comparam por isso com os deste nessa linha.
+- O relatório passou a dizer por que razão uma coluna não se leu como parede, e
+  que metatiles sólidos ficaram sem explicação (contagens de cores e de píxeis).
+
+O homebrew ganhou uma quinta sala, os escritórios, com divisórias da cor do chão e
+um enchimento que não é preto. Não tem porta: abre-se pela verificação.
+
 ### Porque não se usou um dos projetos que já existem
 
 Pesquisado a meio do trabalho (devia ter sido no início). Há vários:
@@ -663,8 +707,9 @@ Sem rodeios.
 ### Não foi testado
 
 - **O efeito das regras de `scenery.ts` num jogo a sério.** Vieram do relatório
-  de um, mas só foram postas à prova na bancada e na vila. Falta o relatório
-  seguinte. Só se verificou um dos cinco jogos.
+  de um, mas só foram postas à prova na bancada e na vila. As da terceira volta
+  (divisórias, paredes da cor do chão, enchimento, matas cortadas) esperam pelo
+  relatório seguinte. Só se verificou um dos cinco jogos.
 - **Os móveis num jogo a sério**, depois da mudança. A oficina do homebrew
   copia os casos vistos numa captura, mas foi desenhada por quem escreveu as
   regras.

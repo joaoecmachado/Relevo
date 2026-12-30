@@ -12,8 +12,10 @@ import type { MeshData } from './geometry';
 import type { PaddedRegion } from './region';
 import { furnitureModel } from './furniture';
 import type { FurnitureModel } from './furniture';
+import { surfaceOf } from './games';
 import { FLAT, MASS, OBJECT, StampImage, WATER } from './shapes';
 import type { Shapes, Stamp } from './shapes';
+import { LAYER_NORMAL } from './tileset';
 
 /** O que pode estar mal, do mais ao menos grave. */
 export type Fault =
@@ -136,6 +138,8 @@ export interface ShapeNote {
   /** Móveis: [coluna onde começa, altura, fundo] de cada troço, e se a altura se viu ou foi adivinhada. */
   parts?: [number, number, number][];
   sure?: boolean;
+  /** Divisória de uma sala, e a altura que lhe foi dada. */
+  rise?: number | undefined;
   /** Primeiro sítio onde aparece, e quantas vezes neste mapa. */
   x: number;
   y: number;
@@ -157,6 +161,15 @@ export interface Outcome {
   strips: number[][];
   /** Metatiles que ficaram como terreno (até 60). */
   terrain: number[];
+  /** Dentro de casa: colunas em que não se leu parede, por razão e altura em células. */
+  refused: Record<string, number>;
+  /**
+   * O que ficou por explicar: os metatiles sólidos que mais vezes não deram
+   * objeto nenhum. De cada um: número, células, quantas cores tem, quantos dos
+   * quatro cantos usam tiles de chão, quantos píxeis se tomaram por objeto e
+   * quantos tem na camada de cima.
+   */
+  doubts: [number, number, number, number, number, number][];
 }
 
 export interface Inspection {
@@ -182,6 +195,7 @@ function describe(stamp: Stamp, image: StampImage, model: FurnitureModel | null,
     behaviors: [...new Set(ids.map((m) => art.table.behavior[m]!))],
     ids,
     height: mesh.height,
+    rise: stamp.rise,
     x, y, n: 0,
   };
   if (!model) return note;
@@ -193,6 +207,7 @@ function describe(stamp: Stamp, image: StampImage, model: FurnitureModel | null,
     if (!run) return;
     const last = note.parts![note.parts!.length - 1];
     const depth = run.foot - run.back;
+    if (note.parts!.length >= 16) return;
     if (!last || last[1] !== run.height || Math.abs(last[2] - depth) > 5) note.parts!.push([i, run.height, depth]);
   });
   return note;
@@ -205,6 +220,10 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
   let triangles = 0;
   const id = (i: number) => cells[i]! & 0x3ff;
   const free = (i: number) => (cells[i]! & 0xc00) === 0;
+  // onde o próprio jogo desenha por cima de quem passa, ficar escondido é o que se espera;
+  // e uma porta está sempre dentro da casa
+  const { family } = art.table.game;
+  const under = (i: number) => (art.table.layer[id(i)] === LAYER_NORMAL && art.topCount(id(i)) >= (CELL * CELL) / 2) || surfaceOf(family, art.table.behavior[id(i)]!) === 'door';
   // a margem à volta repete-se: só interessa o próprio mapa
   const inside = (x: number, y: number) => x + x0 >= 0 && y + y0 >= 0 && x < w + x0 && y < h + y0;
 
@@ -213,7 +232,8 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
   for (const p of shapes.placements) {
     if (!own[p.y * w + p.x] || !inside(p.x, p.y)) continue;
     const { stamp } = p;
-    pieces[stamp.kind] = (pieces[stamp.kind] ?? 0) + 1;
+    const piece = stamp.rise ? 'partition' : stamp.kind;
+    pieces[piece] = (pieces[piece] ?? 0) + 1;
     let s = studied.get(stamp);
     if (!s) {
       const mesh = buildStamp(stamp, art, palette);
@@ -240,7 +260,7 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
       const cy = p.y + 1 + Math.floor((gz * STEP) / CELL);
       if (!inside(cx, cy)) continue;
       const i = cy * w + cx;
-      if (free(i) && !shapes.wall[i] && !shapes.paper.has(i)) covered.set(i, (covered.get(i) ?? 0) + 1);
+      if (free(i) && !under(i) && !shapes.wall[i] && !shapes.paper.has(i)) covered.set(i, (covered.get(i) ?? 0) + 1);
     }
     const blocked = [...covered].filter(([, n]) => n > (CELL / STEP) ** 2 / 2);
     if (blocked.length) {
@@ -282,8 +302,9 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
       if (inside(x, top) && !free(i) && !art.isVoid(id(i)) && shapes.kind[i] !== MASS) findings.push({ fault: 'wall-gap', x: x + x0, y: top + y0, size: 1, ids: [id(i)] });
     }
   }
-  const outcome: Outcome = { wall: 0, furnished: 0, object: 0, mass: 0, water: 0, bare: 0, heights: {}, inset: shapes.inset, strips: shapes.strips, terrain: [] };
+  const outcome: Outcome = { wall: 0, furnished: 0, object: 0, mass: 0, water: 0, bare: 0, heights: {}, inset: shapes.inset, strips: shapes.strips, terrain: [], refused: shapes.refused, doubts: [] };
   const terrain = new Set<number>();
+  const unexplained = new Map<number, number>();
   for (let i = 0; i < w * h; i++) {
     if (free(i) || !own[i] || !inside(i % w, Math.floor(i / w)) || art.isVoid(id(i))) continue;
     if (shapes.paper.has(i)) outcome.furnished++;
@@ -294,8 +315,16 @@ export function inspect(region: PaddedRegion, shapes: Shapes, art: MetatileArt, 
     }
     else if (shapes.kind[i] === WATER) outcome.water++;
     else if (shapes.kind[i] === OBJECT) outcome.object++;
-    else outcome.bare++;
+    else {
+      outcome.bare++;
+      unexplained.set(id(i), (unexplained.get(id(i)) ?? 0) + 1);
+    }
   }
+  outcome.doubts = [...unexplained]
+    .filter(([, n]) => n >= 3)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([m, n]) => [m, n, art.colours(m), [0, 1, 2, 3].filter((q) => art.isGround(m, q)).length, art.mask(m).reduce((c, v) => c + v, 0), art.topCount(m)]);
   if (indoor && outcome.mass) {
     const i = shapes.kind.findIndex((k, j) => k === MASS && own[j] === 1 && inside(j % w, Math.floor(j / w)));
     if (i >= 0) findings.push({ fault: 'lump', x: (i % w) + x0, y: Math.floor(i / w) + y0, size: outcome.mass, ids: [...terrain].sort((a, b) => a - b).slice(0, 12) });

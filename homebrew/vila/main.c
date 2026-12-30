@@ -21,7 +21,9 @@ static const struct MapHeader HeaderTown = {&LayoutTown, 0, 0, &TownConnections,
 static const struct MapHeader HeaderRoute = {&LayoutRoute, 0, 0, &RouteConnections, 0, 2, 0, 0, 2, 3, {0}};
 static const struct MapHeader HeaderRoom = {&LayoutRoom, 0, 0, 0, 0, 3, 0, 0, 0, 8, {0}};
 static const struct MapHeader HeaderLab = {&LayoutLab, 0, 0, 0, 0, 4, 0, 0, 0, 8, {0}};
-static const struct MapHeader* const Group0[] = {&HeaderTown, &HeaderRoute, &HeaderRoom, &HeaderLab};
+/* não há porta para aqui: serve a verificação dos mapas */
+static const struct MapHeader HeaderOffice = {&LayoutOffice, 0, 0, 0, 0, 5, 0, 0, 0, 8, {0}};
+static const struct MapHeader* const Group0[] = {&HeaderTown, &HeaderRoute, &HeaderRoom, &HeaderLab, &HeaderOffice};
 const struct MapHeader* const* const MapGroups[] = {Group0};
 
 struct Npc {

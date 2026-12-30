@@ -21,6 +21,10 @@ export class MetatileArt {
    */
   readonly groundColors = new Uint8Array(256);
   private colorsKnown = false;
+  /** Chãos por onde se anda dentro de casa, e em quantas células aparece cada um. */
+  private readonly floors = new Map<number, number>();
+  /** Metatiles lisos que só enchem o que está fora de uma sala. */
+  private readonly blanks = new Set<number>();
 
   constructor(
     readonly table: MetatileTable,
@@ -55,11 +59,66 @@ export class MetatileArt {
     return (this.tops[id] ??= this.paint(id, 1));
   }
 
+  /** Parede lisa: é fundo, mesmo que o desenho não seja o do chão. */
+  private readonly paper = new Set<number>();
+  addPaper(id: number, except?: Set<number>): void {
+    this.paper.add(id);
+    this.addGround(id, except);
+  }
   addGround(id: number, except?: Set<number>): void {
     for (let q = 0; q < 4; q++) {
       const t = this.table.entries[id * 8 + q]! & 0x3ff;
       if (!except?.has(t)) this.groundTiles.add(t);
     }
+  }
+  /** Dentro de casa: um chão por onde se anda, para o comparar com o que é sólido. */
+  addFloor(id: number): void {
+    this.floors.set(id, (this.floors.get(id) ?? 0) + 1);
+  }
+  private common: number[] | null = null;
+  private commonAt = 0;
+  /** Os chãos que se veem muito: é com esses que uma parede se pode confundir. */
+  private mainFloors(): number[] {
+    if (!this.common || this.commonAt !== this.floors.size) {
+      const total = [...this.floors.values()].reduce((a, b) => a + b, 0);
+      this.common = [...this.floors].filter(([, n]) => n >= total * 0.08).map(([m]) => m);
+      this.commonAt = this.floors.size;
+    }
+    return this.common;
+  }
+  private light(c: number): number {
+    const v = this.palette[c]!;
+    return (v & 31) + ((v >> 5) & 31) + ((v >> 10) & 31);
+  }
+  /**
+   * Uma divisória pintada com as cores do chão não é chão: falta-lhe o desenho
+   * dele. Compara os píxeis com cor de chão de uma célula com os chãos do mapa,
+   * só nos sítios onde estes têm alguma coisa desenhada (juntas, riscas); uma
+   * sombra também os muda, mas só para mais escuro.
+   */
+  private unlikeFloor(id: number): boolean {
+    const top = this.top(id);
+    const bottom = this.bottom(id);
+    let best = -Infinity;
+    let verdict = false;
+    for (const f of this.mainFloors()) {
+      const floor = this.bottom(f);
+      const seen = new Uint16Array(256);
+      for (const c of floor) seen[c]!++;
+      const main = seen.indexOf(Math.max(...seen));
+      let hit = 0;
+      let miss = 0;
+      for (let i = 0; i < PX; i++) {
+        const c = bottom[i]!;
+        if (top[i] || !c || floor[i] === main || !this.groundColors[c]) continue;
+        if (c === floor[i]) hit++;
+        else if (this.light(c) >= this.light(floor[i]!)) miss++;
+      }
+      if (hit - miss <= best) continue;
+      best = hit - miss;
+      verdict = miss >= 4 && miss > hit * 2;
+    }
+    return verdict;
   }
   private readonly empties = new Map<number, boolean>();
   private isEmpty(tile: number): boolean {
@@ -126,18 +185,27 @@ export class MetatileArt {
     }
   }
 
+  private readonly opaque = new Map<number, boolean>();
+  /** Tem as cores do chão, mas é uma coisa pintada: nada nesta célula é chão. */
+  isOpaque(id: number): boolean {
+    if (!this.floors.size || this.floors.has(id) || this.paper.has(id)) return false;
+    let v = this.opaque.get(id);
+    if (v === undefined) this.opaque.set(id, (v = this.unlikeFloor(id)));
+    return v;
+  }
   /** Píxeis que pertencem a um objeto pousado no chão. Só depois de juntar todo o chão. */
   mask(id: number): Uint8Array {
-    let mask = this.masks[id];
-    if (!mask) {
-      const top = this.top(id);
-      const bottom = this.bottom(id);
-      mask = new Uint8Array(PX);
-      for (let i = 0; i < PX; i++) {
-        const q = ((i >> 7) & 1) * 2 + ((i >> 3) & 1);
-        mask[i] = top[i] || (bottom[i] && !this.isGround(id, q) && !this.groundColors[bottom[i]!]) ? 1 : 0;
-      }
-      this.masks[id] = mask;
+    return (this.masks[id] ??= this.draft(id));
+  }
+  /** O mesmo, enquanto ainda falta saber que tiles são do papel de parede. */
+  draft(id: number): Uint8Array {
+    const top = this.top(id);
+    const bottom = this.bottom(id);
+    const mask = new Uint8Array(PX);
+    const wall = this.isOpaque(id);
+    for (let i = 0; i < PX; i++) {
+      const q = ((i >> 7) & 1) * 2 + ((i >> 3) & 1);
+      mask[i] = top[i] || (bottom[i] && (wall || (!this.isGround(id, q) && !this.groundColors[bottom[i]!]))) ? 1 : 0;
     }
     return mask;
   }
@@ -163,8 +231,19 @@ export class MetatileArt {
     return best;
   }
 
+  /** Este metatile só serve para encher o que está fora da sala, seja de que cor for. */
+  addBlank(id: number): void {
+    this.blanks.add(id);
+  }
+  /** Quantas cores diferentes se veem numa célula. */
+  colours(id: number): number {
+    const seen = new Set<number>();
+    for (let i = 0; i < PX; i++) seen.add(this.color(id, i));
+    return seen.size;
+  }
   /** Uma célula toda da mesma cor escura é o vazio à volta de uma sala. */
   isVoid(id: number): boolean {
+    if (this.blanks.has(id)) return true;
     const first = this.color(id, 0);
     const c = first ? this.palette[first]! : 0;
     if ((c & 31) + ((c >> 5) & 31) + ((c >> 10) & 31) > 14) return false;
