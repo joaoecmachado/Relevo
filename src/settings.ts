@@ -15,6 +15,8 @@ export interface Effects {
 
 /** Câmara da vista 3D por perfis: baixa e atrás da personagem, ou a maqueta vista de cima. */
 export type CameraChoice = 'follow' | 'model';
+/** Luz da vista em voxels: fixa, ou conforme as horas do dispositivo. */
+export type Daylight = 'day' | 'sunset' | 'night' | 'clock';
 export type Filter = 'sharp' | 'smooth' | 'lcd';
 export type Orientation = 'landscape' | 'portrait';
 /** Desvio de cada botão do ecrã, em percentagem da largura e da altura da janela. */
@@ -40,6 +42,7 @@ export interface Settings {
   tilt: number;
   /** Distância da câmara dos voxels, em percentagem. */
   zoom: number;
+  light: Daylight;
   padSize: number;
   padOpacity: number;
   padLayout: Record<Orientation, PadLayout>;
@@ -65,8 +68,9 @@ export function defaultSettings(): Settings {
     filter: 'sharp',
     colors: false,
     integer: false,
-    tilt: 35,
+    tilt: 42,
     zoom: 100,
+    light: 'day',
     padSize: 100,
     padOpacity: 55,
     padLayout: { landscape: {}, portrait: {} },

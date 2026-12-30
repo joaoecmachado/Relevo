@@ -74,6 +74,7 @@
             <canvas class="layer screen2d" id="screen2d" width="240" height="160"></canvas>
             <div class="layer lcd" id="lcd" hidden aria-hidden="true"></div>
             <canvas class="layer screen3d" id="screen3d" hidden></canvas>
+            <canvas class="layer screen3d" id="voxels" hidden></canvas>
             <canvas class="layer hud" id="hud" width="240" height="160" hidden></canvas>
             <canvas class="layer pick" id="pick" hidden></canvas>
             <p class="badge" id="badge" hidden></p>
@@ -264,8 +265,8 @@
             <div class="field" id="field-tilt">
               <label class="field-label" for="set-tilt" data-i18n="menu.tilt">Inclinação da câmara</label>
               <div class="field-row">
-                <input type="range" id="set-tilt" min="18" max="62" step="1" value="35" />
-                <output id="out-tilt" for="set-tilt">35°</output>
+                <input type="range" id="set-tilt" min="18" max="75" step="1" value="42" />
+                <output id="out-tilt" for="set-tilt">42°</output>
               </div>
             </div>
             <div class="field" id="field-zoom">
@@ -274,6 +275,15 @@
                 <input type="range" id="set-zoom" min="60" max="180" step="5" value="100" />
                 <output id="out-zoom" for="set-zoom">100%</output>
               </div>
+            </div>
+            <div class="field" id="field-light">
+              <label class="field-label" for="set-light" data-i18n="menu.light">Luz</label>
+              <select id="set-light">
+                <option value="day" data-i18n="light.day">Dia</option>
+                <option value="sunset" data-i18n="light.sunset">Pôr do sol</option>
+                <option value="night" data-i18n="light.night">Noite</option>
+                <option value="clock" data-i18n="light.clock">Conforme as horas</option>
+              </select>
             </div>
             <div class="field" id="field-camera">
               <label class="field-label" for="set-camera" data-i18n="menu.camera">Câmara</label>
@@ -362,9 +372,11 @@
               <h3 data-i18n="menu.patches">Patches</h3>
               <div class="row"><button type="button" class="btn" id="m-patch" data-i18n="action.patch">Aplicar um patch a este jogo</button></div>
               <p class="fine" data-i18n="menu.patchNote">IPS, UPS ou BPS. Cria um jogo novo na biblioteca; o original fica como está.</p>
-              <h3 data-i18n="menu.profile">Vista 3D de outros jogos</h3>
-              <div class="row"><button type="button" class="btn" id="m-editor" data-i18n="action.editProfile">Editar o perfil deste jogo</button></div>
-              <label class="check"><input type="checkbox" id="set-guess" checked /> <span data-i18n="menu.autoGuess">Adivinhar o material de tiles que o perfil não conhece</span></label>
+              <div id="profile-tools">
+                <h3 data-i18n="menu.profile">Vista 3D de outros jogos</h3>
+                <div class="row"><button type="button" class="btn" id="m-editor" data-i18n="action.editProfile">Editar o perfil deste jogo</button></div>
+                <label class="check"><input type="checkbox" id="set-guess" checked /> <span data-i18n="menu.autoGuess">Adivinhar o material de tiles que o perfil não conhece</span></label>
+              </div>
             </div>
             <h3 data-i18n="menu.data">Dados neste dispositivo</h3>
             <p class="fine" id="storage-line"></p>

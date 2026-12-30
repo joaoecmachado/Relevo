@@ -30,6 +30,18 @@ export const isStandalone = (): boolean =>
 export const isIos = (): boolean => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 
+/**
+ * Aberta do ecrã principal do iPhone, a página fica mais baixa do que o ecrã
+ * (falta-lhe a altura da barra de estado) e sobra uma faixa em baixo.
+ */
+export function fitToScreen(): void {
+  if (!isIos() || !isStandalone()) return;
+  const sides = [window.screen.width, window.screen.height];
+  const full = orientation() === 'portrait' ? Math.max(...sides) : Math.min(...sides);
+  const missing = full - window.innerHeight;
+  document.documentElement.style.setProperty('--app-h', missing > 0 && missing <= 80 ? `${full}px` : '100%');
+}
+
 export function layoutPlayer(options: LayoutOptions): StageLayout {
   const app = byId('app');
   const player = byId('player');

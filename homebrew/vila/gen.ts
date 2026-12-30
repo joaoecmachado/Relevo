@@ -28,7 +28,7 @@ const rgb15 = (hex: string): number => {
 // ------------------------------------------------------------------ paletas
 
 const PALS: string[][] = [];
-const GROUND = (PALS[0] = ['#7fc8e8', '#63bf6c', '#52ad5d', '#7dd083', '#e8d6a6', '#d6bf8a', '#f5e9c6', '#b99c69', '#3f9450', '#2d7542', '#98e48f', '#e65b5b', '#f8d34c', '#ffffff', '#c7404e', '#2a5538']);
+const GROUND = (PALS[0] = ['#000000', '#63bf6c', '#52ad5d', '#7dd083', '#e8d6a6', '#d6bf8a', '#f5e9c6', '#b99c69', '#5a9a2e', '#3c6e20', '#98e48f', '#e65b5b', '#f8d34c', '#ffffff', '#83552e', '#468a4c']);
 PALS[1] = ['#000000', '#1c4630', '#2b7440', '#3d944c', '#5cb657', '#8bd56b', '#573820', '#83552e', '#a8763e', '#b8ec8c', '#245c38'];
 PALS[2] = ['#000000', '#3f7dd4', '#5a99e4', '#8ac0f4', '#d8edff', '#2f61b0', '#80603c', '#a98454', GROUND[1]!, GROUND[2]!, '#c9a878'];
 PALS[3] = ['#000000', '#2b2633', '#f2ebda', '#dacfb7', '#b7aa90', '#cb4b3e', '#a93b34', '#e66c57', '#7c2b2b', '#72b7ea', '#3d79ba', '#8b5b35', '#6a4226', '#eac25c', '#ffffff', '#8f8675'];
@@ -152,6 +152,27 @@ function tree(c: Canvas, x: number, y: number, bank: number): void {
   }
 }
 
+/**
+ * Árvore de jardim: a copa vai na camada de cima, mas a base partilha a
+ * camada do chão (e a paleta) com a relva e com uma sombra pintada.
+ */
+function gardenTree(objects: Canvas, ground: Canvas, x: number, y: number): void {
+  const base = y - 16;
+  for (let j = 0; j < 9; j++) for (let i = 2; i < 30; i++) {
+    if (Math.hypot((i - 15.5) / 14, (j - 4) / 4.5) < 1) ground.set(x + i, y - 10 + j, 0, 15);
+  }
+  const put = (px: number, py: number, k: number) => (py >= base ? ground : objects).set(px, py, 0, k);
+  for (let j = 0; j < 6; j++) for (let i = 13; i < 19; i++) put(x + i, y - 1 - j, 14);
+  for (let j = 0; j < 36; j++) {
+    const r = 13.5 * Math.sin(Math.PI * Math.min(1, (j + 3) / 40)) ** 0.7;
+    for (let i = -14; i < 14; i++) {
+      if (Math.abs(i + 0.5) > r) continue;
+      const light = -i / 14 + j / 36 + (noise(i, j, 5) - 0.5) * 0.6;
+      put(x + 16 + i, y - 6 - j, Math.abs(i + 0.5) > r - 1.2 ? 9 : light > 0.9 ? 10 : light > 0.2 ? 8 : 9);
+    }
+  }
+}
+
 /** Casa: `w` metatiles de largo, paredes de 2 e telhado de 3; base em (x, y). */
 function house(c: Canvas, x: number, y: number, w: number, bank: number, door: number): void {
   const px = w * 16;
@@ -258,7 +279,7 @@ function newMap(name: string, w: number, h: number): MapDef {
 /**
  * Desenha um mapa a partir de letras:
  *  . relva  , flores  ; relva alta  = caminho  ~ água  T árvore (canto superior esquerdo do seu bloco de 2x2 sólido)
- *  t resto da árvore  R casa vermelha  B casa azul (canto superior esquerdo do bloco sólido 5x4)  r resto da casa
+ *  t resto da árvore  U árvore de jardim  u resto dela  R casa vermelha  B casa azul (canto superior esquerdo do bloco sólido 5x4)  r resto da casa
  *  F cerca  S placa  O pedra  L degrau  # falésia (rebordo)  % falésia (face)  & face de baixo  [ ] lados  H escadas  ^ planalto
  */
 function draw(map: MapDef, rows: string[], treeBank: number): void {
@@ -275,7 +296,7 @@ function draw(map: MapDef, rows: string[], treeBank: number): void {
       else if (k === ',') flowerCell(map.ground, x, y);
       else if (k === ';') { tallGrassCell(map.ground, x, y); cell.behavior = MB.TALL_GRASS; }
       else grassCell(map.ground, x, y, plain);
-      if ('TtRBrFSO#%&[]'.includes(k)) cell.solid = true;
+      if ('TtUuRBrFSO#%&[]'.includes(k)) cell.solid = true;
       if (k === '^') cell.elevation = 4;
       if (k === 'H') { stairs(map.ground, x, y); cell.elevation = 0; }
       if (k === 'F') fence(map.objects, x, y);
@@ -298,8 +319,9 @@ function draw(map: MapDef, rows: string[], treeBank: number): void {
   // árvores de norte para sul: as da frente tapam as de trás
   rows.forEach((row, y) => {
     for (let x = 0; x < map.w; x++) {
-      if (row[x] !== 'T') continue;
-      tree(map.objects, x * 16, (y + 2) * 16, treeBank);
+      if (row[x] === 'U') gardenTree(map.objects, map.ground, x * 16, (y + 2) * 16);
+      else if (row[x] === 'T') tree(map.objects, x * 16, (y + 2) * 16, treeBank);
+      else continue;
       for (const i of [0, 1]) {
         const above = map.cells[(y - 1) * map.w + x + i];
         if (above && !above.solid) above.over = true;
@@ -343,6 +365,8 @@ const town = newMap('vila', W, H);
   put(rows, 24, 18, ['.~~~~~~~..', '~~~~~~~~~.', '~~~~~~~~~~', '~~~~~~~~~~', '.~~~~~~~~.', '..~~~~~~..']);
   put(rows, 22, 27, [';;;;;;;;', ';;;;;;;;', ';;;;;;;;']);
   put(rows, 6, 24, ['LLLLLLLLL']);
+  put(rows, 21, 24, ['Uu', 'uu']);
+  put(rows, 34, 20, ['Uu', 'uu']);
   put(rows, 33, 16, ['O']);
   put(rows, 16, 22, ['O']);
   put(rows, 7, 28, ['OO']);
@@ -362,9 +386,7 @@ const route = newMap('estrada', W, H);
   plant(rows, 4, 32, 6, 2);
   plant(rows, 22, 32, 7, 2);
   for (let y = 16; y < H; y++) put(rows, 18, y, ['===']);
-  put(rows, 8, 6, ['^'.repeat(24), '^'.repeat(24), '^'.repeat(24), '^'.repeat(24)]);
-  put(rows, 7, 6, ['[', '[', '[', '[']);
-  put(rows, 32, 6, [']', ']', ']', ']']);
+  for (let y = 4; y < 10; y++) put(rows, 7, y, ['[' + '^'.repeat(24) + ']']);
   put(rows, 7, 10, ['#'.repeat(26), '%'.repeat(26), '&'.repeat(26)]);
   put(rows, 18, 10, ['HHH', 'HHH', 'HHH']);
   put(rows, 18, 13, ['===', '===', '===']);
@@ -494,6 +516,10 @@ const gridRoute = slice(route, secondaryRoute);
 const gridRoom = slice(room, secondaryRoom);
 // moldura do mapa: um bloco de 2x2 com a árvore do interior da floresta
 const borderTown = [gridTown[2 * W + 0]!, gridTown[2 * W + 1]!, gridTown[3 * W + 0]!, gridTown[3 * W + 1]!];
+// fora da sala não há nada: um metatile vazio, sólido
+const nothing = primary.metatiles.push(new Array(8).fill(0)) - 1;
+primary.attributes.push(VARIANT === 'F' ? (1 << 29) >>> 0 : 1 << 12);
+const borderRoom = [nothing, nothing, nothing, nothing].map((id) => id | 0xc00);
 const borderRoute = [gridRoute[2 * W + 0]!, gridRoute[2 * W + 1]!, gridRoute[3 * W + 0]!, gridRoute[3 * W + 1]!];
 
 // -------------------------------------------------------------- personagens
@@ -595,7 +621,7 @@ for (const [name, set, compressed] of sets) {
   c += `const u32 TileBytes${name} = ${raw.length};\n`;
 }
 c = c.replace('#include "vila.h"\n', `#include "vila.h"\nconst u16 Palettes[] = {${pals.join(',')}};\n`);
-for (const [name, grid, map, border, set] of [['Town', gridTown, town, borderTown, 'Town'], ['Route', gridRoute, route, borderRoute, 'Route'], ['Room', gridRoom, room, [0, 0, 0, 0], 'Room']] as const) {
+for (const [name, grid, map, border, set] of [['Town', gridTown, town, borderTown, 'Town'], ['Route', gridRoute, route, borderRoute, 'Route'], ['Room', gridRoom, room, borderRoom, 'Room']] as const) {
   arr('u16', `Grid${name}`, grid);
   arr('u16', `Border${name}`, [...border]);
   c += `const struct MapLayout Layout${name} = {${map.w}, ${map.h}, Border${name}, Grid${name}, &TilesetPrimary, &Tileset${set}, 2, 2};\n`;

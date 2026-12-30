@@ -12,8 +12,7 @@ test.describe('toque', () => {
     // sem jogo aberto não há botões de jogo, e a página cabe no ecrã
     await expect(page.locator('#pad')).toBeHidden();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    await page.tap('#btn-demo');
-    await page.waitForFunction(() => window.__relevo.status().game && window.__relevo.status().frame > 2);
+    await bootRom(page, DEMO_ROM);
     await expect(page.locator('#pad')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     for (const key of ['a', 'b', 'l', 'r', 'start', 'select']) {

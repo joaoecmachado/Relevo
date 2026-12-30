@@ -1,0 +1,156 @@
+/**
+ * Os píxeis de cada metatile (como índices de paleta) e o que neles é chão ou
+ * objeto. Só serve para decidir formas: a cor que se vê é sempre lida da
+ * memória do jogo, em cada frame.
+ */
+import type { MetatileTable } from './tileset';
+
+export const CELL = 16;
+const PX = CELL * CELL;
+
+export class MetatileArt {
+  private readonly bottoms: (Uint8Array | undefined)[] = [];
+  private readonly tops: (Uint8Array | undefined)[] = [];
+  private readonly masks: (Uint8Array | undefined)[] = [];
+  /** Tiles que aparecem na camada de baixo de células por onde se anda. */
+  readonly groundTiles = new Set<number>();
+  /**
+   * Cores (banco*16 + índice) do chão e das sombras pintadas nele. A base de
+   * uma árvore pode vir no mesmo tile que a relva onde assenta: aí só a cor
+   * os distingue.
+   */
+  readonly groundColors = new Uint8Array(256);
+  private colorsKnown = false;
+
+  constructor(
+    readonly table: MetatileTable,
+    private readonly tiles: Uint8Array,
+    private readonly palette: Uint16Array,
+  ) {}
+
+  /** Uma camada de um metatile: 16x16 de banco*16 + índice; 0 é transparente. */
+  private paint(id: number, layer: 0 | 1): Uint8Array {
+    const out = new Uint8Array(PX);
+    for (let q = 0; q < 4; q++) {
+      const entry = this.table.entries[id * 8 + layer * 4 + q]!;
+      const at = (entry & 0x3ff) * 32;
+      const bank = (entry >> 12) << 4;
+      const ox = (q & 1) * 8;
+      const oy = (q >> 1) * 8;
+      for (let y = 0; y < 8; y++) {
+        const sy = entry & 0x800 ? 7 - y : y;
+        for (let x = 0; x < 8; x++) {
+          const sx = entry & 0x400 ? 7 - x : x;
+          const c = (this.tiles[at + sy * 4 + (sx >> 1)]! >> ((sx & 1) * 4)) & 15;
+          if (c) out[(oy + y) * CELL + ox + x] = bank | c;
+        }
+      }
+    }
+    return out;
+  }
+  bottom(id: number): Uint8Array {
+    return (this.bottoms[id] ??= this.paint(id, 0));
+  }
+  top(id: number): Uint8Array {
+    return (this.tops[id] ??= this.paint(id, 1));
+  }
+
+  addGround(id: number): void {
+    for (let q = 0; q < 4; q++) this.groundTiles.add(this.table.entries[id * 8 + q]! & 0x3ff);
+  }
+  /** Os tiles da camada de baixo de um metatile. */
+  tilesOf(id: number): number[] {
+    return [0, 1, 2, 3].map((q) => this.table.entries[id * 8 + q]! & 0x3ff);
+  }
+  /** O quadrante `q` da camada de baixo é chão (e não parte de um objeto)? */
+  isGround(id: number, q: number): boolean {
+    return this.groundTiles.has(this.table.entries[id * 8 + q]! & 0x3ff);
+  }
+  allGround(id: number): boolean {
+    return this.isGround(id, 0) && this.isGround(id, 1) && this.isGround(id, 2) && this.isGround(id, 3);
+  }
+
+  /**
+   * Escolhe as cores do chão a partir das células por onde se anda. Fica
+   * decidido no primeiro mapa de cada par de tilesets.
+   */
+  learnColors(walkable: Iterable<number>): void {
+    if (this.colorsKnown) return;
+    const seen = new Uint32Array(256);
+    let total = 0;
+    for (const id of walkable) {
+      for (const c of this.bottom(id)) {
+        if (!c) continue;
+        seen[c]!++;
+        total++;
+      }
+    }
+    if (total < PX * 8) return;
+    this.colorsKnown = true;
+    const rgb = (c: number): [number, number, number] => [this.palette[c]! & 31, (this.palette[c]! >> 5) & 31, (this.palette[c]! >> 10) & 31];
+    const main: number[] = [];
+    for (let c = 1; c < 256; c++) {
+      if (seen[c]! < total * 0.015) continue;
+      this.groundColors[c] = 1;
+      if (seen[c]! > total * 0.08) main.push(c);
+    }
+    // uma sombra pintada é a mesma cor do chão, mais escura
+    for (let c = 1; c < 256; c++) {
+      if (this.groundColors[c]) continue;
+      const a = rgb(c);
+      const la = Math.hypot(...a);
+      if (la < 6) continue;
+      for (const g of main) {
+        if (g >> 4 !== c >> 4) continue;
+        const b = rgb(g);
+        const lb = Math.hypot(...b);
+        const same = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la * lb);
+        if (same > 0.988 && la < lb * 0.94 && la > lb * 0.5) this.groundColors[c] = 1;
+      }
+    }
+  }
+
+  /** Píxeis que pertencem a um objeto pousado no chão. Só depois de juntar todo o chão. */
+  mask(id: number): Uint8Array {
+    let mask = this.masks[id];
+    if (!mask) {
+      const top = this.top(id);
+      const bottom = this.bottom(id);
+      mask = new Uint8Array(PX);
+      for (let i = 0; i < PX; i++) {
+        const q = ((i >> 7) & 1) * 2 + ((i >> 3) & 1);
+        mask[i] = top[i] || (bottom[i] && !this.isGround(id, q) && !this.groundColors[bottom[i]!]) ? 1 : 0;
+      }
+      this.masks[id] = mask;
+    }
+    return mask;
+  }
+  /** Já se decidiu o que neste metatile é objeto (e portanto já não muda). */
+  decided(id: number): boolean {
+    return this.masks[id] !== undefined;
+  }
+  /** A cor de chão que mais se vê na camada de baixo; 0 se quase não houver chão. */
+  mainGround(id: number): number {
+    const seen = new Map<number, number>();
+    let best = 0;
+    let most = 15;
+    for (const c of this.bottom(id)) {
+      if (!c || !this.groundColors[c]) continue;
+      const n = (seen.get(c) ?? 0) + 1;
+      seen.set(c, n);
+      if (n > most) [most, best] = [n, c];
+    }
+    return best;
+  }
+
+  /** Quantos píxeis tem a camada de cima. */
+  topCount(id: number): number {
+    let n = 0;
+    for (const v of this.top(id)) if (v) n++;
+    return n;
+  }
+  /** Índice de paleta que se vê neste píxel. */
+  color(id: number, i: number): number {
+    return this.top(id)[i] || this.bottom(id)[i]!;
+  }
+}

@@ -1,0 +1,173 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { MetatileArt } from '../src/voxel/art';
+import { carryFade } from '../src/voxel/atlas';
+import { Bus, lz77 } from '../src/voxel/bus';
+import { readField } from '../src/voxel/field';
+import { detectGame } from '../src/voxel/games';
+import { buildStamp, buildTerrain } from '../src/voxel/geometry';
+import { borderCell, connectionOrigin, mapHeaderAddress, NORTH, readMap, romCells } from '../src/voxel/maps';
+import { buildRegion } from '../src/voxel/region';
+import { analyze, GRASS, LEDGE, MASS, StampImage, SUB, WATER } from '../src/voxel/shapes';
+import { decodePalettes, decodeTiles, MetatileTable } from '../src/voxel/tileset';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+/** O mesmo homebrew nas três disposições de memória. */
+const ROMS = { F: 'public/demo/relevo-vila.gba', E: 'tests/roms/vila-e.gba', S: 'tests/roms/vila-s.gba' };
+const TOWN = 0;
+const ROUTE = 1;
+const ROOM = 2;
+
+function open(path: string) {
+  const rom = new Uint8Array(readFileSync(join(root, path)));
+  const bus = new Bus(rom, new Uint8Array(0x40000), new Uint8Array(0x8000));
+  const game = detectGame(rom)!;
+  const map = (num: number) => readMap(bus, game, mapHeaderAddress(bus, game, 0, num), `0.${num}`)!;
+  const study = (num: number) => {
+    const m = map(num);
+    const region = buildRegion(bus, game, m, romCells(bus, m), 12);
+    const palette = decodePalettes(bus, game, m.primary, m.secondary);
+    const art = new MetatileArt(new MetatileTable(bus, game, m.primary, m.secondary), decodeTiles(bus, game, m.primary, m.secondary), palette);
+    const shapes = analyze(region, art);
+    /** Objetos cuja base está dentro do próprio mapa, em coordenadas dele. */
+    const objects = shapes.placements
+      .map((p) => ({ kind: p.stamp.kind, w: p.stamp.w, h: p.stamp.h, stamp: p.stamp, x: p.x + region.x0, y: p.y + region.y0 }))
+      .filter((o) => o.x >= 0 && o.y >= 0 && o.x < m.w && o.y < m.h);
+    const kindAt = (x: number, y: number) => shapes.kind[(y - region.y0) * region.w + x - region.x0]!;
+    const heightAt = (x: number, y: number) => shapes.heights[((y - region.y0) * SUB + 1) * region.w * SUB + (x - region.x0) * SUB + 1]!;
+    return { map: m, region, art, shapes, palette, objects, kindAt, heightAt };
+  };
+  return { rom, bus, game, map, study };
+}
+
+describe('memória', () => {
+  it('endereços fora das zonas conhecidas dão zero em vez de rebentar', () => {
+    const bus = new Bus(new Uint8Array(16).fill(7), new Uint8Array(0x40000), new Uint8Array(0x8000));
+    expect(bus.u32(0x08000000)).toBe(0x07070707);
+    expect(bus.u32(0x0800000e)).toBe(0);
+    expect(bus.u32(0)).toBe(0);
+    expect(bus.u16(0xffffffff)).toBe(0);
+    expect(bus.bytes(0x02040000 - 4, 4)).toHaveLength(4);
+    expect(bus.inRom(0x08000010)).toBe(false);
+  });
+
+  it('descomprime LZ77 e recusa dados estragados', () => {
+    // "abcabcabcabc": três letras e uma cópia de nove para trás
+    const data = [0x10, 12, 0, 0, 0b00010000, 97, 98, 99, 0x60, 0x02];
+    const bus = new Bus(Uint8Array.from(data), new Uint8Array(4), new Uint8Array(4));
+    expect(String.fromCharCode(...lz77(bus, 0x08000000)!)).toBe('abcabcabcabc');
+    const broken = new Bus(Uint8Array.from([0x10, 12, 0, 0, 0x80, 0x60, 0x02]), new Uint8Array(4), new Uint8Array(4));
+    expect(lz77(broken, 0x08000000)).toBeNull();
+    expect(lz77(new Bus(new Uint8Array(8), new Uint8Array(4), new Uint8Array(4)), 0x08000000)).toBeNull();
+  });
+
+  it('só aceita os jogos que conhece, na revisão que conhece', () => {
+    const { rom } = open(ROMS.F);
+    expect(detectGame(rom)).toMatchObject({ code: 'RLVF', family: 'F' });
+    const other = Uint8Array.from(rom);
+    other[0xbc] = 9;
+    expect(detectGame(other)).toBeNull();
+    other[0xbc] = 0;
+    other[0xac] = 0x58;
+    expect(detectGame(other)).toBeNull();
+    expect(detectGame(new Uint8Array(10))).toBeNull();
+  });
+
+  it('com a RAM a zeros não há mundo', () => {
+    const { bus, game } = open(ROMS.F);
+    expect(readField(bus, game)).toBe('not-overworld');
+  });
+});
+
+describe.each(Object.entries(ROMS))('disposição %s', (_, path) => {
+  const { bus, game, map, study } = open(path);
+
+  it('lê mapas, ligações e moldura', () => {
+    const town = map(TOWN);
+    expect([town.w, town.h, town.type]).toEqual([40, 36, 1]);
+    expect(town.connections).toHaveLength(1);
+    expect(town.connections[0]).toMatchObject({ direction: NORTH, offset: 0, key: '0.1' });
+    expect(connectionOrigin(town, map(ROUTE), NORTH, 0)).toEqual([0, -36]);
+    // a moldura continua a floresta do interior do mapa, com o mesmo alinhamento
+    const cells = romCells(bus, town);
+    for (const [x, y] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) {
+      expect(borderCell(bus, game, town, x - 2, y - 2) & 0x3ff).toBe(cells[(2 + y) * town.w + x]! & 0x3ff);
+    }
+  });
+
+  it('reconhece casas, árvores, cercas, água, relva e degraus', () => {
+    const { objects, kindAt, art } = study(TOWN);
+    const boxes = objects.filter((o) => o.kind === 'box');
+    expect(boxes.map((o) => [o.x, o.y, o.w, o.h])).toEqual([[8, 11, 5, 5], [25, 11, 5, 5]]);
+    // uma árvore sozinha e as da floresta são o mesmo objeto de 2x3
+    const trees = objects.filter((o) => o.w === 2 && o.h === 3);
+    expect(trees.every((o) => o.kind === 'round')).toBe(true);
+    expect(trees.some((o) => o.x === 12 && o.y === 28)).toBe(true);
+    // floresta: 2 colunas de cada lado x 18, mais 6 + 7 no topo x 2, 16 em baixo x 2, e 4 soltas
+    expect(trees).toHaveLength(2 * 2 * 18 + (6 + 7) * 2 + 16 * 2 + 6);
+    // a base destas duas partilha o tile com a relva e com uma sombra pintada: só contam as folhas
+    for (const [x, y] of [[21, 25], [34, 21]] as const) {
+      const tree = trees.find((o) => o.x === x && o.y === y)!;
+      const image = new StampImage(tree.stamp, art);
+      expect(image.rowWidth(image.bottom - 1)).toBeLessThan(12);
+      expect(image.widest()).toBeLessThan(30);
+    }
+    expect(objects.filter((o) => o.kind === 'thin').length).toBeGreaterThan(8);
+    expect(kindAt(28, 20)).toBe(WATER);
+    expect(kindAt(24, 28)).toBe(GRASS);
+    expect(kindAt(8, 24)).toBe(LEDGE);
+  });
+
+  it('uma falésia separa dois níveis e a escada sobe entre eles', () => {
+    const { shapes, kindAt, heightAt } = study(ROUTE);
+    expect(kindAt(10, 11)).toBe(MASS);
+    expect(shapes.levelHeight).toBeGreaterThan(20);
+    expect(heightAt(12, 8)).toBe(shapes.levelHeight);
+    expect(heightAt(12, 16)).toBe(0);
+    const stairs = [10, 11, 12].map((y) => heightAt(19, y));
+    expect(stairs[0]).toBeGreaterThan(stairs[1]!);
+    expect(stairs[1]).toBeGreaterThan(stairs[2]!);
+    // debaixo das árvores o chão continua plano
+    expect(heightAt(0, 30)).toBe(0);
+  });
+
+  it('numa sala há parede ao fundo e os móveis ficam de pé', () => {
+    const { shapes, objects, art, palette, map: room } = study(ROOM);
+    expect(shapes.walls).toHaveLength(room.w);
+    expect(shapes.walls.every((c) => c.to - c.from === 2)).toBe(true);
+    const shelf = objects.find((o) => o.x === 1)!;
+    expect(shelf).toMatchObject({ kind: 'furniture', w: 2, h: 3 });
+    // a estante está desenhada por cima da parede: é mais alta do que funda
+    expect(buildStamp(shelf.stamp, art, palette).height).toBeGreaterThan(24);
+    const table = objects.find((o) => o.w === 3)!;
+    expect(buildStamp(table.stamp, art, palette).height).toBeLessThan(14);
+  });
+
+  it('a geometria só aponta para píxeis do próprio metatile e não tem buracos nos números', () => {
+    const { region, shapes, objects, art, palette } = study(TOWN);
+    const meshes = [...Object.values(buildTerrain(region, shapes)), ...new Set(objects.map((o) => o.stamp))].flatMap((m) =>
+      m === null ? [] : 'position' in m ? [m] : [buildStamp(m, art, palette)],
+    );
+    expect(meshes.length).toBeGreaterThan(6);
+    for (const m of meshes) {
+      expect(m.position.every(Number.isFinite)).toBe(true);
+      for (let i = 0; i < m.uv.length / 2; i++) {
+        const u = m.uv[i * 2]! / 16 - m.cell[i * 4]! * 16;
+        const v = m.uv[i * 2 + 1]! / 16 - m.cell[i * 4 + 1]! * 16;
+        if (u < 0 || v < 0 || u > 16 || v > 16) throw new Error(`fora da célula: ${u}, ${v}`);
+      }
+    }
+  });
+});
+
+it('um fade do mapa atual passa para as paletas dos mapas vizinhos', () => {
+  const rom = new Uint16Array(256).map((_, i) => (i * 1237) & 0x7fff);
+  const half = rom.map((c) => ((c & 31) >> 1) | ((((c >> 5) & 31) >> 1) << 5) | ((((c >> 10) & 31) >> 1) << 10));
+  const out = new Uint16Array(256);
+  carryFade(rom, half, 112, rom, out);
+  for (let i = 0; i < 256; i++) for (const k of [0, 5, 10]) expect(Math.abs(((out[i]! >> k) & 31) - ((half[i]! >> k) & 31))).toBeLessThanOrEqual(1);
+  carryFade(rom, new Uint16Array(256), 112, rom, out);
+  expect(out.every((c) => c === 0)).toBe(true);
+});

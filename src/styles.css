@@ -56,7 +56,8 @@
 
 html,
 body {
-  height: 100%;
+  /* --app-h: ver fitToScreen, em ui/layout.ts */
+  height: var(--app-h, 100%);
   margin: 0;
 }
 
@@ -89,8 +90,11 @@ a:hover {
 }
 
 .app {
-  position: fixed;
-  inset: 0;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--app-h, 100%);
   overflow: hidden;
 }
 
@@ -161,6 +165,10 @@ a:hover {
   background: var(--signal);
   border-color: var(--signal);
   color: var(--signal-ink);
+}
+
+.btn-solid:disabled {
+  background: none;
 }
 
 .btn-solid:hover:not(:disabled) {
@@ -469,6 +477,18 @@ a:hover {
   cursor: pointer;
 }
 
+/* num telemóvel ao alto não cabe tudo: a velocidade e a pausa já se veem no jogo */
+@media (max-width: 40rem) {
+  .bar .status,
+  .bar-title {
+    display: none;
+  }
+  .bar {
+    padding-top: calc(var(--st) + 0.75rem);
+    padding-bottom: 0.6rem;
+  }
+}
+
 /* Em ecrã inteiro ou no telemóvel deitado, o jogo fica com tudo. */
 .app[data-immersive='true'] .bar {
   display: none;
@@ -497,6 +517,15 @@ a:hover {
   width: var(--gw, 100%);
   height: var(--gh, 100%);
   display: block;
+}
+
+/* cada vista tem os seus controlos de câmara */
+.app[data-engine='voxels'] #field-camera,
+.app[data-engine='tiles'] #field-tilt,
+.app[data-engine='tiles'] #field-light,
+.app[data-engine='tiles'] #field-zoom,
+.app[data-engine='voxels'] #profile-tools {
+  display: none;
 }
 
 /* os voxels não têm a forma do ecrã original: enchem o palco inteiro */

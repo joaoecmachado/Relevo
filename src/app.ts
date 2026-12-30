@@ -24,18 +24,22 @@ import { analyzeFrame, isUiSprite, newAnalysis } from './scene/analysis';
 import { builtinProfile } from './scene/builtin';
 import { Profile, ProfileError } from './scene/profile';
 import { defaultSettings, loadSettings, saveSettings } from './settings';
-import type { CameraChoice, Filter, Quality, Settings } from './settings';
+import type { CameraChoice, Daylight, Filter, Quality, Settings } from './settings';
 import { sha256Hex } from './shared/hash';
 import { confirmDialog } from './ui/confirm';
 import { byId, fileStem, pickFile, pickFiles, readFileBytes, saveFile, setPressed } from './ui/dom';
-import { installPadEditor, isCoarse, isIos, isStandalone, layoutPlayer, orientation, placeControl } from './ui/layout';
+import { fitToScreen, installPadEditor, isCoarse, isIos, isStandalone, layoutPlayer, orientation, placeControl } from './ui/layout';
 import { LibraryView } from './ui/library-view';
 import { Menu } from './ui/menu';
 import { toast } from './ui/toast';
+import { Bus } from './voxel/bus';
+import { detectGame } from './voxel/games';
+import type { FieldState } from './voxel/field';
+import { VoxelView } from './voxel/view';
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 const AUTOSAVE_MS = 15_000;
-const DEMO_URL = './demo/relevo-demo.gba';
+const DEMO_URL = './demo/relevo-vila.gba';
 
 interface Session {
   romSha256: string;
@@ -52,6 +56,8 @@ interface Session {
   /** Estado de antes do último carregamento, para o poder desfazer. */
   undo: Uint8Array | null;
   countedAt: number;
+  /** O jogo é dos que a vista em voxels sabe ler (código e revisão), ou null. */
+  voxelGame: string | null;
 }
 
 type FixedQuality = Exclude<Quality, 'auto'>;
@@ -73,6 +79,7 @@ export class App {
   private readonly stage = byId('stage');
   private readonly screen2d = byId<HTMLCanvasElement>('screen2d');
   private readonly screen3d = byId<HTMLCanvasElement>('screen3d');
+  private readonly voxelCanvas = byId<HTMLCanvasElement>('voxels');
   private readonly hudCanvas = byId<HTMLCanvasElement>('hud');
   private readonly statusEl = byId('status');
   private readonly badge = byId('badge');
@@ -84,6 +91,9 @@ export class App {
   private readonly frame = new FrameDecoder();
   private readonly analysis = newAnalysis();
   private diorama: Diorama | null = null;
+  private voxels: VoxelView | null = null;
+  /** O mundo do último frame em voxels, ou porque é que não há. */
+  private field: FieldState | string = '';
   private editor!: Editor;
   private menu!: Menu;
   private library!: LibraryView;
@@ -282,6 +292,7 @@ export class App {
       toast(t('toast.romInvalid'), { kind: 'error' });
       return false;
     }
+    const voxelGame = this.prepareVoxels(rom, emulator);
     const profile = await this.loadProfile(sha);
     const resume = (options.resume ?? this.settings.autoResume) && saved?.state ? saved.state : null;
     this.session = {
@@ -296,7 +307,9 @@ export class App {
       cheats,
       undo: null,
       countedAt: Date.now(),
+      voxelGame,
     };
+    this.root.dataset.engine = voxelGame ? 'voxels' : 'tiles';
     this.lastSerial = staleSerial;
     this.recognizedStreak = 0;
     this.unrecognizedStreak = 0;
@@ -314,6 +327,20 @@ export class App {
     this.refreshButtons();
     this.editor.onSessionChanged();
     return true;
+  }
+
+  /** Se o jogo for dos conhecidos, prepara a vista em voxels e pede ao core a cópia das RAM. */
+  private prepareVoxels(rom: Uint8Array, emulator: Emulator): string | null {
+    const layout = detectGame(rom);
+    if (layout && !this.voxels) {
+      this.voxels = VoxelView.create(this.voxelCanvas);
+      if (this.voxels) this.applyEffects();
+    }
+    const usable = layout !== null && this.voxels !== null;
+    this.voxels?.setGame(usable ? new Bus(rom, emulator.ram.ewram, emulator.ram.iwram) : null, usable ? layout : null);
+    this.field = '';
+    emulator.setCaptureRam(usable);
+    return usable ? `${layout!.code} r${layout!.revision}` : null;
   }
 
   private async loadProfile(sha: string): Promise<Profile> {
@@ -404,6 +431,7 @@ export class App {
     this.setRewinding(false);
     this.show3d(false);
     this.emulator?.unload();
+    this.voxels?.setGame(null, null);
     this.session = null;
     this.root.dataset.game = 'none';
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
@@ -698,9 +726,10 @@ export class App {
     const { session } = this;
     if (!session) return;
     let blob: Blob | null;
-    if (this.showing3d && this.diorama) {
-      this.diorama.render(performance.now());
-      const source = this.screen3d;
+    if (this.showing3d) {
+      const voxels = session.voxelGame !== null;
+      (voxels ? this.voxels : this.diorama)?.render(performance.now());
+      const source = voxels ? this.voxelCanvas : this.screen3d;
       const canvas = document.createElement('canvas');
       canvas.width = source.width;
       canvas.height = source.height;
@@ -848,9 +877,32 @@ export class App {
       this.settleRecognition();
       this.refreshButtons();
     });
+    this.voxelCanvas.addEventListener('webglcontextlost', (ev) => {
+      ev.preventDefault();
+      this.show3d(false);
+      this.voxelLost = true;
+    });
+    this.voxelCanvas.addEventListener('webglcontextrestored', () => {
+      this.voxelLost = false;
+      this.rebuildVoxels();
+    });
     this.screen2d.addEventListener('webglcontextlost', () => {
       void this.autosave();
       toast(t('toast.contextLost'), { kind: 'error', duration: 60_000 });
+    });
+  }
+
+  private voxelLost = false;
+  /** Depois de o browser devolver o contexto gráfico, refaz a vista do jogo aberto. */
+  private rebuildVoxels(): void {
+    this.voxels = null;
+    const { session, emulator } = this;
+    if (!session?.voxelGame || !emulator) return;
+    void (session.game ? store.getRom(session.game.sha256) : Promise.resolve(undefined)).then((rom) => {
+      if (rom && this.session === session) {
+        this.prepareVoxels(rom, emulator);
+        this.layoutStage();
+      }
     });
   }
 
@@ -862,14 +914,20 @@ export class App {
   // ---------------------------------------------------------------- vistas
 
   private setView(view: '2d' | '3d'): void {
-    if (view === '3d' && !this.diorama) {
+    if (view === '3d' && !this.has3d) {
       toast(t('status.no3d'), { kind: 'error' });
       return;
     }
     this.settings.view = view;
     saveSettings(this.settings);
+    this.layoutStage();
     this.settleRecognition();
     this.refreshButtons();
+  }
+
+  /** Há uma vista 3D para o jogo aberto (ou para qualquer um, sem jogo). */
+  private get has3d(): boolean {
+    return this.session?.voxelGame ? this.voxels !== null && !this.voxelLost : this.diorama !== null;
   }
 
   private toggleView(): void {
@@ -887,13 +945,31 @@ export class App {
   }
 
   private toggleCamera(): void {
+    if (this.session?.voxelGame) {
+      // três inclinações: de perto do chão, a habitual e quase a pique
+      const steps = [28, 42, 60];
+      const at = steps.findIndex((t2) => this.settings.tilt <= t2 + 4);
+      this.settings.tilt = steps[(at + 1) % steps.length]!;
+      saveSettings(this.settings);
+      this.applySettingsToUi();
+      this.applyVoxelCamera();
+      return;
+    }
     this.setCamera(this.settings.camera === 'follow' ? 'model' : 'follow');
+  }
+
+  private applyVoxelCamera(): void {
+    this.voxels?.resetCamera();
+    this.voxels?.setCamera(this.settings.tilt, 100 / this.settings.zoom);
+    this.voxels?.setLight(this.settings.light);
   }
 
   private show3d(show: boolean): void {
     if (this.showing3d === show) return;
     this.showing3d = show;
-    this.screen3d.hidden = !show;
+    const voxels = !!this.session?.voxelGame;
+    this.screen3d.hidden = !show || voxels;
+    this.voxelCanvas.hidden = !show || !voxels;
     this.hudCanvas.hidden = !show;
     this.stillShown = false;
     this.root.dataset.view = show ? '3d' : '2d';
@@ -974,6 +1050,25 @@ export class App {
 
   private sceneDirty = false;
 
+  /**
+   * O 2D por cima dos voxels: a camada de texto do jogo (a BG0, nestes jogos)
+   * e os sprites que não estão presos ao mundo, como as setas dos menus.
+   */
+  private drawVoxelHud(field: FieldState): void {
+    const world: { x: number; y: number; tile: number }[] = [];
+    for (const s of field.sprites) {
+      for (const p of s.parts ?? [{ x: 0, y: 0, tile: s.tile }]) world.push({ x: s.x + p.x - field.camX, y: s.y - s.lift + p.y - field.camY, tile: p.tile });
+    }
+    this.frame.compose(this.hudPixels, {
+      backdrop: false,
+      overlay: true,
+      layers: [1, 0, 0, 0],
+      // a OAM é a do frame anterior: daí a folga na posição
+      sprite: (sp) => sp.bank !== field.weatherPalette && !world.some((w) => w.tile === sp.tile && Math.abs(w.x - sp.x) <= 8 && Math.abs(w.y - sp.y) <= 8),
+    });
+    this.hudCtx.putImageData(this.hudImage, 0, 0);
+  }
+
   private drawHud(): void {
     const { frame, analysis } = this;
     const layers: [LayerPick, LayerPick, LayerPick, LayerPick] = [0, 0, 0, 0];
@@ -998,11 +1093,14 @@ export class App {
   }
 
   private layoutStage(): void {
+    fitToScreen();
     if (this.root.dataset.screen !== 'play') return;
     const padVisible = !byId('pad').hidden;
-    const layout = layoutPlayer({ padVisible, integer: this.settings.integer, fill: false });
+    const fill = !!this.session?.voxelGame && this.settings.view === '3d';
+    const layout = layoutPlayer({ padVisible, integer: this.settings.integer, fill });
     const dpr = window.devicePixelRatio || 1;
     this.diorama?.resize(layout.w, layout.h, dpr);
+    if (fill) this.voxels?.resize(layout.stageW, layout.stageH, dpr);
     this.applyPadLayout();
     this.editor?.onResize();
   }
@@ -1054,10 +1152,16 @@ export class App {
         } else {
           const t0 = performance.now();
           this.frame.decode(emulator.snapshot);
-          analyzeFrame(this.frame, session.profile, this.settings.autoGuess, this.analysis);
+          let recognized: boolean;
+          if (session.voxelGame) {
+            recognized = this.readVoxelFrame(emulator);
+          } else {
+            analyzeFrame(this.frame, session.profile, this.settings.autoGuess, this.analysis);
+            recognized = this.analysis.recognized;
+          }
           this.perf.decode += (performance.now() - t0 - this.perf.decode) * 0.05;
           fresh = true;
-          if (this.analysis.recognized) {
+          if (recognized) {
             this.recognizedStreak++;
             this.unrecognizedStreak = 0;
           } else {
@@ -1068,13 +1172,16 @@ export class App {
       }
     }
 
-    const wants3d = this.settings.view === '3d' && this.diorama !== null && session !== null && (emulator?.hasGame ?? false);
+    const wants3d = this.settings.view === '3d' && this.has3d && session !== null && (emulator?.hasGame ?? false);
     let show = this.showing3d;
     if (!wants3d) show = false;
     else if (!show && this.recognizedStreak >= 2) show = true;
     else if (show && this.unrecognizedStreak >= 2) show = false;
 
-    if (show && this.diorama && emulator) {
+    if (show && session?.voxelGame && this.voxels) {
+      this.drawVoxels(now, fresh);
+      show = this.has3d;
+    } else if (show && this.diorama && emulator) {
       try {
         const t0 = performance.now();
         if (fresh || this.sceneDirty) {
@@ -1104,6 +1211,40 @@ export class App {
     this.updateStatus();
   }
 
+  /** Lê o mundo deste frame. Falso se o ecrã não for o do mapa (menus, combates, título). */
+  private readVoxelFrame(emulator: Emulator): boolean {
+    if (this.settings.view !== '3d' || !this.voxels || this.voxelLost) {
+      this.field = '';
+      return false;
+    }
+    try {
+      this.field = this.voxels.update(emulator.snapshot);
+    } catch (error) {
+      this.dropVoxels(error);
+    }
+    return typeof this.field !== 'string';
+  }
+
+  private drawVoxels(now: number, fresh: boolean): void {
+    const t0 = performance.now();
+    try {
+      if ((fresh || this.sceneDirty) && typeof this.field !== 'string') this.drawVoxelHud(this.field);
+      this.sceneDirty = false;
+      this.voxels!.render(now);
+    } catch (error) {
+      this.dropVoxels(error);
+    }
+    this.perf.draw += (performance.now() - t0 - this.perf.draw) * 0.05;
+  }
+
+  /** Qualquer falha dos voxels devolve o 2D original, sem interromper o jogo. */
+  private dropVoxels(error: unknown): void {
+    console.error('voxels desativados depois de um erro', error);
+    this.field = 'error';
+    this.voxelLost = true;
+    this.refreshButtons();
+  }
+
   private measure(now: number, dt: number, rendering3d: boolean): void {
     this.fpsFrames++;
     if (now - this.fpsSince >= 1000) {
@@ -1124,10 +1265,12 @@ export class App {
       this.autoQuality = this.autoQuality === 'high' ? 'medium' : 'low';
       this.slowFrames = 0;
       this.diorama?.setQuality(this.autoQuality);
+      this.voxels?.setQuality(this.autoQuality);
     } else if (this.fastFrames > 900 && this.autoQuality !== 'high') {
       this.autoQuality = this.autoQuality === 'low' ? 'medium' : 'high';
       this.fastFrames = 0;
       this.diorama?.setQuality(this.autoQuality);
+      this.voxels?.setQuality(this.autoQuality);
     }
   }
 
@@ -1144,12 +1287,12 @@ export class App {
     if (emulator.paused) parts.push('paused');
     if (this.fast) parts.push('fast');
     let note = '';
-    if (this.settings.view === '3d' && !this.showing3d && this.unrecognizedStreak >= 2) {
+    if (this.settings.view === '3d' && !session.voxelGame && !this.showing3d && this.unrecognizedStreak >= 2) {
       note = this.analysis.reason === 'bitmap-mode' || this.analysis.reason === 'blank' ? 'bitmap' : 'unrecognized';
     }
     const fpsText = this.settings.showFps ? String(this.fps) : '';
     const quality = this.settings.showFps && this.settings.quality === 'auto' && this.showing3d ? this.autoQuality : '';
-    const camera = this.showing3d ? this.settings.camera : '';
+    const camera = this.showing3d && !session.voxelGame ? this.settings.camera : '';
     const key = `${parts.join('|')}|${note}|${fpsText}|${quality}|${camera}`;
     if (key === this.statusKey) return;
     this.statusKey = key;
@@ -1197,7 +1340,7 @@ export class App {
     for (const id of ['btn-2d', 'm-2d']) setPressed(byId(id), !is3d);
     for (const id of ['btn-3d', 'm-3d']) {
       setPressed(byId(id), is3d);
-      byId<HTMLButtonElement>(id).disabled = !this.diorama;
+      byId<HTMLButtonElement>(id).disabled = !this.has3d;
     }
     const pause = byId<HTMLButtonElement>('btn-pause');
     pause.disabled = !hasGame;
@@ -1220,6 +1363,11 @@ export class App {
       lines.push(`rom ${session.romSha256.slice(0, 16)} (${session.romSize} bytes) ${session.game ? `${session.game.code} r${session.game.revision}` : ''}`);
       lines.push(`${this.analysis.recognized ? 'reconhecido' : this.analysis.reason}, camadas ${this.analysis.roles.join(' ')}, perfil ${session.profile.size}`);
     }
+    if (session?.voxelGame) {
+      lines.push(`voxels ${session.voxelGame}: ${typeof this.field === 'string' ? this.field : 'ok'}`);
+      lines.push(JSON.stringify(this.voxels?.summary ?? null));
+      lines.push(JSON.stringify(this.voxels?.stats ?? null, (_, v: unknown) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v)));
+    }
     const perf = { ...this.perf, fps: this.fps, quality: this.settings.quality, auto: this.autoQuality };
     lines.push(JSON.stringify(perf, (_, v: unknown) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)));
     return lines.join('\n');
@@ -1228,8 +1376,12 @@ export class App {
   // --------------------------------------------------------------- interface
 
   private applyEffects(): void {
-    this.diorama?.setEffects(this.settings.fx);
-    this.diorama?.setQuality(this.settings.quality === 'auto' ? this.autoQuality : this.settings.quality);
+    const quality = this.settings.quality === 'auto' ? this.autoQuality : this.settings.quality;
+    for (const view of [this.diorama, this.voxels]) {
+      view?.setEffects(this.settings.fx);
+      view?.setQuality(quality);
+    }
+    this.applyVoxelCamera();
   }
 
   private applySettingsToUi(): void {
@@ -1251,6 +1403,7 @@ export class App {
     byId('out-volume').textContent = String(Math.round(s.volume * 100));
     value('set-tilt', s.tilt);
     byId('out-tilt').textContent = `${s.tilt}°`;
+    value('set-light', s.light);
     value('set-zoom', s.zoom);
     byId('out-zoom').textContent = `${s.zoom}%`;
     value('set-pad-size', s.padSize);
@@ -1281,7 +1434,7 @@ export class App {
       case 'pause': return this.togglePause();
       case 'menu': return this.menu.open();
       case 'fullscreen': return this.toggleFullscreen();
-      case 'editor': return this.editor.toggle();
+      case 'editor': return this.session?.voxelGame ? undefined : this.editor.toggle();
       case 'save': return void this.saveSlot(0, false);
       case 'load': return void this.loadSlot(0);
       default:
@@ -1408,6 +1561,10 @@ export class App {
       this.settings.quality = v as Quality;
       this.applyEffects();
     });
+    bindSelect('set-light', (v) => {
+      this.settings.light = v as Daylight;
+      this.applyVoxelCamera();
+    });
     bindSelect('set-camera', (v) => this.setCamera(v === 'model' ? 'model' : 'follow'));
     bindSelect('set-filter', (v) => {
       this.settings.filter = v as Filter;
@@ -1421,8 +1578,14 @@ export class App {
       this.settings.volume = v / 100;
       this.emulator?.setVolume(this.settings.volume);
     });
-    bindRange('set-tilt', 'out-tilt', '°', (v) => (this.settings.tilt = v));
-    bindRange('set-zoom', 'out-zoom', '%', (v) => (this.settings.zoom = v));
+    bindRange('set-tilt', 'out-tilt', '°', (v) => {
+      this.settings.tilt = v;
+      this.applyVoxelCamera();
+    });
+    bindRange('set-zoom', 'out-zoom', '%', (v) => {
+      this.settings.zoom = v;
+      this.applyVoxelCamera();
+    });
     bindRange('set-pad-size', 'out-pad-size', '%', (v) => {
       this.settings.padSize = v;
       this.applyPadLayout();
@@ -1497,7 +1660,7 @@ export class App {
     this.gamepad = new GamepadInput({
       ...from('gamepad'),
       binds: () => this.settings.pad,
-      orbit: (dx, dy) => this.diorama?.orbit(dx * 0.03, dy * 0.02),
+      orbit: (dx, dy) => (this.session?.voxelGame ? this.voxels?.orbit(dy * 1.2) : this.diorama?.orbit(dx * 0.03, dy * 0.02)),
     });
     this.menu.gamepad = this.gamepad;
 
@@ -1511,7 +1674,8 @@ export class App {
     });
     this.stage.addEventListener('pointermove', (ev) => {
       if (!drag || ev.pointerId !== drag.id) return;
-      this.diorama?.orbit((ev.clientX - drag.x) * 0.006, (ev.clientY - drag.y) * 0.004);
+      if (this.session?.voxelGame) this.voxels?.orbit((ev.clientY - drag.y) * 0.25);
+      else this.diorama?.orbit((ev.clientX - drag.x) * 0.006, (ev.clientY - drag.y) * 0.004);
       drag.x = ev.clientX;
       drag.y = ev.clientY;
     });
@@ -1521,14 +1685,17 @@ export class App {
     this.stage.addEventListener('pointerup', endDrag);
     this.stage.addEventListener('pointercancel', endDrag);
     this.stage.addEventListener('dblclick', () => {
-      if (this.showing3d && !this.editor.isOpen) this.diorama?.resetCamera();
+      if (!this.showing3d || this.editor.isOpen) return;
+      this.diorama?.resetCamera();
+      this.voxels?.resetCamera();
     });
     this.stage.addEventListener(
       'wheel',
       (ev) => {
         if (!this.showing3d || this.editor.isOpen) return;
         ev.preventDefault();
-        this.diorama?.zoom(Math.exp(ev.deltaY * 0.0012));
+        if (this.session?.voxelGame) this.voxels?.zoomBy(Math.exp(-ev.deltaY * 0.0012));
+        else this.diorama?.zoom(Math.exp(ev.deltaY * 0.0012));
       },
       { passive: false },
     );
@@ -1572,7 +1739,8 @@ export class App {
         this.importSaveBytes(Uint8Array.from(bytes), acceptMismatch === undefined ? undefined : async () => acceptMismatch),
       profileJson: () => this.session?.profile.toJSON() ?? null,
       webgl2: () => this.webgl2,
-      has3d: () => this.diorama !== null,
+      has3d: () => this.has3d,
+      voxels: () => ({ game: this.session?.voxelGame ?? null, field: this.field, summary: this.voxels?.summary ?? null, stats: this.voxels?.stats ?? null }),
       perf: () => ({ ...this.perf, autoQuality: this.autoQuality, ...(this.diorama?.stats ?? null) }),
       view3d: () => this.diorama?.view ?? null,
       setCamera: (camera: CameraChoice) => this.setCamera(camera),

@@ -465,6 +465,51 @@ vale isto.
   ficheiro do utilizador ou o nome do ficheiro. No código usam-se os códigos
   de cartucho de quatro letras.
 
+### A vista em voxels (`src/voxel/`)
+
+- **Lê-se a RAM do jogo, não o ecrã.** A maqueta das secções 5 e 6 reconstrói o
+  que está na VRAM e precisa de um perfil feito à mão. Os jogos de aventura
+  desta família guardam em memória tudo o que faz falta: o mapa em células
+  com colisão e elevação, os tilesets, os mapas ligados, a câmara e as
+  personagens. `field.ts` lê esses dados no fim de cada frame e só os aceita
+  se forem coerentes entre si; senão o ecrã fica em 2D.
+- **Os endereços são factos sobre a memória.** Vêm dos símbolos e estruturas
+  públicos dos projetos de descompilação. Não se copiou código deles nem se
+  descarregou nenhum gráfico, e os jogos aparecem só pelo código de cartucho.
+- **Nada é escrito na memória do jogo.** Um teste joga a mesma sequência em 2D
+  e em voxels e compara RAM, vídeo, save e save state byte a byte.
+- **As formas deduzem-se da arte** (`shapes.ts`): um objeto é um grupo de
+  células sólidas cujos píxeis continuam uns nos outros. Contornos irregulares
+  viram sólidos de revolução feitos de cubos; os que têm porta ou são
+  retangulares, casas com fachada e telhado; os recortados, cercas e placas;
+  a rocha repetida, relevo. As florestas separam-se pelo período com que os
+  mesmos metatiles se repetem, e a árvore completa junta o topo da primeira
+  com a base da última.
+- **A geometria aponta para um atlas pintado em cada mudança** a partir dos
+  tiles e das paletas que o jogo tem agora. Água animada, fades e mudanças de
+  cor aparecem sem refazer malhas.
+- **O que tapa a personagem fica rendilhado** à volta dela, em vez de mover a
+  câmara.
+- **Combates, menus e título ficam em 2D.** As caixas de texto do mundo
+  desenham-se nítidas por cima.
+
+### Porque não se usou um dos projetos que já existem
+
+Pesquisado a meio do trabalho (devia ter sido no início). Há vários:
+
+- Quase todos são modificações de versões nativas dos jogos (recompilações para
+  PC, 3DS ou PS Vita), escritas para esses motores. Não encaixam num emulador
+  nem correm numa página no iPhone.
+- O mais parecido, também para o browser e a ler a RAM de um emulador, não tem
+  licença: não se pode copiar.
+- Dois têm partes com licença MIT e dados preciosos conferidos à mão: alturas
+  célula a célula de um dos jogos e descrições de edifícios de outro. Ficou
+  decidido manter o motor próprio e usar esses dados, com atribuição, para
+  corrigir o que a dedução automática errar. **Ainda não foram integrados.** O
+  que já se aproveitou foi conhecimento: as notas de um deles explicam que a
+  base das árvores partilha o tile com a relva e com uma sombra pintada, e por
+  isso o chão se separa dos objetos também pela cor (`art.ts`).
+
 ## 13. O que falhou e o que não foi testado
 
 Sem rodeios.
@@ -497,7 +542,10 @@ Sem rodeios.
 
 ### Não foi testado
 
-- **Nenhum jogo além da demo**, por regra do projeto. O descodificador tem
+- **A vista em voxels num jogo comercial.** Foi construída e testada só com o
+  homebrew da vila, que imita a disposição de memória. O leitor 2D foi usado
+  por quem pediu o projeto, num iPhone, com um cartucho seu, e funcionou.
+- **Nenhum outro jogo além das demos**, por regra do projeto. O descodificador tem
   código para tiles de 8 bits por pixel, fundos com rotação e escala, janelas,
   mistura alfa e sprites em mapeamento 2D, mas só os caminhos que a demo usa
   foram comparados com o core. É de esperar que jogos reais revelem erros.

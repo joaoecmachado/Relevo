@@ -1,0 +1,178 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { bootRom, fingerprint, nextTick, openApp, restartPaused, runFrames, tap } from './helpers';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const rom = (path: string) => readFileSync(join(root, path));
+/** O homebrew da vila nas três disposições de memória que a vista conhece. */
+const VILA = { F: rom('public/demo/relevo-vila.gba'), E: rom('tests/roms/vila-e.gba'), S: rom('tests/roms/vila-s.gba') };
+
+interface Probe {
+  game: string | null;
+  field: string | { mapNum: number; playerX: number; playerY: number; camX: number; camY: number; sprites: { player: boolean; object: boolean }[] };
+  summary: { map: string; objects: Record<string, number>; neighbours: number; figures: number } | null;
+  stats: { triangles: number; calls: number } | null;
+}
+const probe = (page: Page) => page.evaluate(() => (window.__relevo as unknown as { voxels(): unknown }).voxels() as never) as Promise<Probe>;
+const showing = (page: Page) => page.evaluate(() => window.__relevo.status().showing3d);
+
+/** Anda `cells` células com o jogo em pausa, a contar pela posição que a vista lê da RAM. */
+async function walk(page: Page, direction: 'up' | 'down' | 'left' | 'right', cells: number): Promise<{ x: number; y: number; map: number }> {
+  return page.evaluate(
+    ([dir, n]) => {
+      const { app, press, release } = window.__relevo;
+      const emulator = app.debug.emulator!;
+      const view = (app as unknown as { voxels: { bus: { u32(a: number): number; s16(a: number): number; u8(a: number): number }; game: { save: number; saveIsPointer: boolean } } }).voxels;
+      const where = () => {
+        emulator.takeSnapshotNow();
+        const at = view.game.saveIsPointer ? view.bus.u32(view.game.save) : view.game.save;
+        return { x: view.bus.s16(at), y: view.bus.s16(at + 2), map: view.bus.u8(at + 5) };
+      };
+      const from = where();
+      let now = from;
+      press(dir as string);
+      for (let i = 0; i < (n as number) * 20 && Math.abs(now.x - from.x) + Math.abs(now.y - from.y) < (n as number) && now.map === from.map; i++) {
+        emulator.runFrames(2);
+        now = where();
+      }
+      release(dir as string);
+      emulator.runFrames(40);
+      return where();
+    },
+    [direction, cells] as const,
+  );
+}
+
+/** Dois frames vistos um a um: a troca de vista espera por confirmação. */
+async function frameByFrame(page: Page): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    await runFrames(page, 1);
+    await nextTick(page);
+  }
+}
+
+/** Espera que a vista mostre o mundo deste mapa. */
+async function settled(page: Page, map: number): Promise<Probe> {
+  await expect.poll(async () => {
+    const p = await probe(page);
+    return typeof p.field === 'string' ? p.field : p.field.mapNum;
+  }, { timeout: 30_000 }).toBe(map);
+  return probe(page);
+}
+
+test.describe('voxels', () => {
+  test('a vila abre em voxels: mapa, vizinho, personagens e texto por cima', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+    await openApp(page, '&view=3d');
+    await bootRom(page, VILA.F);
+    await expect.poll(() => showing(page), { timeout: 30_000 }).toBe(true);
+    await expect(page.locator('#voxels')).toBeVisible();
+    await expect(page.locator('#screen3d')).toBeHidden();
+    await expect.poll(async () => (await probe(page)).summary?.neighbours, { timeout: 30_000 }).toBe(1);
+
+    const p = await probe(page);
+    expect(p.game).toBe('RLVF r0');
+    expect(p.summary!.map).toBe('0.0');
+    expect(p.summary!.objects.box).toBe(2);
+    expect(p.stats!.triangles).toBeGreaterThan(5000);
+    if (typeof p.field === 'string') throw new Error(p.field);
+    expect(p.field.sprites.filter((s) => s.player)).toHaveLength(1);
+    expect(p.field.sprites.filter((s) => s.object)).toHaveLength(4);
+    // enche o palco todo, e não só o retângulo 3:2
+    const box = await page.evaluate(() => [document.getElementById('voxels')!.clientWidth, document.getElementById('stage')!.clientWidth]);
+    expect(box[0]).toBe(box[1]);
+
+    // a caixa de texto do jogo aparece nítida na camada de cima
+    const inked = () => page.evaluate(() => {
+      const c = document.getElementById('hud') as HTMLCanvasElement;
+      return c.getContext('2d')!.getImageData(0, 0, 240, 160).data.filter((_, i) => i % 4 === 3).reduce((n, a) => n + (a ? 1 : 0), 0);
+    });
+    expect(await inked()).toBe(0);
+    await page.evaluate(() => window.__relevo.app.debug.emulator!.pause());
+    await walk(page, 'right', 4);
+    await walk(page, 'up', 2);
+    await tap(page, 'a', 4, 12);
+    await expect.poll(inked).toBeGreaterThan(5000);
+    expect(errors).toEqual([]);
+  });
+
+  test('passa de mapa a pé, entra numa casa e volta ao 2D nos ecrãs que não são o mundo', async ({ page }) => {
+    await openApp(page, '&view=3d');
+    await bootRom(page, VILA.F);
+    await expect.poll(() => showing(page), { timeout: 30_000 }).toBe(true);
+    await page.evaluate(() => window.__relevo.app.debug.emulator!.pause());
+
+    // a norte da vila começa a estrada: a posição muda de referencial sem sair do 3D
+    expect(await walk(page, 'up', 16)).toMatchObject({ map: 1, x: 19 });
+    const road = await settled(page, 1);
+    expect(road.summary!.neighbours).toBe(1);
+    expect(await showing(page)).toBe(true);
+    await walk(page, 'down', 3);
+    await walk(page, 'down', 12);
+    await settled(page, 0);
+
+    // a porta da casa azul
+    const at = await walk(page, 'down', 1);
+    await walk(page, at.y > 14 ? 'up' : 'down', Math.abs(at.y - 14) || 1);
+    const now = await walk(page, 'right', 27 - at.x);
+    expect(now.x).toBe(27);
+    await walk(page, 'up', 2);
+    await walk(page, 'up', 2);
+    const room = await settled(page, 2);
+    expect(room.summary!.neighbours).toBe(0);
+    expect(room.summary!.objects.furniture).toBe(2);
+
+    // o ecrã de ajuda não é o mundo
+    await tap(page, 'select', 4, 12);
+    await frameByFrame(page);
+    await expect.poll(() => showing(page)).toBe(false);
+    expect((await probe(page)).field).toBe('not-overworld');
+    await expect(page.locator('#voxels')).toBeHidden();
+    await tap(page, 'select', 4, 12);
+    await frameByFrame(page);
+    await expect.poll(() => showing(page)).toBe(true);
+  });
+
+  for (const variant of ['E', 'S'] as const) {
+    test(`a mesma vila na disposição ${variant}`, async ({ page }) => {
+      await openApp(page, '&view=3d');
+      await bootRom(page, VILA[variant]);
+      await expect.poll(() => showing(page), { timeout: 30_000 }).toBe(true);
+      const p = await probe(page);
+      expect(p.game).toBe(`RLV${variant} r0`);
+      expect(p.summary!.objects.box).toBe(2);
+      if (typeof p.field === 'string') throw new Error(p.field);
+      expect([p.field.playerX, p.field.playerY]).toEqual([19, 15]);
+      expect(p.field.sprites.filter((s) => s.object)).toHaveLength(4);
+    });
+  }
+
+  test('a vista em voxels não muda um único byte do jogo', async ({ page }) => {
+    const play = async (between: () => Promise<void>) => {
+      await restartPaused(page);
+      await runFrames(page, 60);
+      for (const [dir, frames] of [['up', 60], ['left', 90], ['down', 40], ['right', 70]] as const) {
+        await page.evaluate((d) => window.__relevo.press(d), dir);
+        await runFrames(page, frames);
+        await page.evaluate((d) => window.__relevo.release(d), dir);
+        await runFrames(page, 8);
+        await between();
+      }
+      return fingerprint(page);
+    };
+    await openApp(page, '&view=2d');
+    await bootRom(page, VILA.F);
+    const plain = await play(async () => undefined);
+    await page.click('#btn-3d');
+    const voxels = await play(async () => {
+      await page.waitForTimeout(300);
+      expect((await probe(page)).summary).not.toBeNull();
+    });
+    expect(voxels).toEqual(plain);
+  });
+});

@@ -1,21 +1,26 @@
 # Relevo
 
-Um emulador de GBA para o browser que mostra jogos 2D de tiles como maquetas
-3D iluminadas. O jogo corre tal como é; o Relevo lê a memória de vídeo a cada
-frame, reconstrói a cena a partir dos tilemaps, das camadas e dos sprites, e
-desenha-a com altura, materiais, sol, sombras e água.
+Um leitor de jogos GBA para o browser e para o ecrã principal do iPhone, com
+uma vista 3D em voxels. O jogo corre tal como é, num emulador; o Relevo lê a
+memória dele a cada frame e volta a construir o mundo em três dimensões, com
+sol, sombras, água e as personagens do próprio jogo.
 
 **Experimentar:** <https://joaoecmachado.github.io/Relevo/> — o botão
 "Experimentar a demo" abre um homebrew livre feito para este projeto.
 
-| O jogo, em 2D | O mesmo frame, no Relevo |
-| --- | --- |
-| ![A demo em 2D](docs/relevo-demo-2d.png) | ![A demo em 3D](docs/relevo-demo-3d.png) |
+![A demo em voxels](docs/relevo-voxels.png)
 
-*In English: Relevo is a browser GBA emulator that renders tile-based 2D
-games as lit 3D dioramas. It reads video memory every frame, rebuilds the
-scene from tilemaps, layers and sprites, and never changes game logic. You
-bring your own ROM; it stays on your device.*
+- **Vista em voxels automática** para uma família de jogos de aventura,
+  reconhecidos pelo código de cartucho. Sem perfis para fazer.
+- **Vista em maqueta para outros jogos de tiles**, com um perfil feito no
+  editor (mais abaixo).
+- **Tudo o que um emulador costuma ter**: biblioteca, estados, `.sav`,
+  avanço rápido, voltar atrás, batotas, remendos, comandos e uso sem rede.
+
+*In English: Relevo is a GBA player for the web and the iPhone home screen. It
+runs your own game unmodified in an emulator and, for a family of adventure
+games, rebuilds the overworld live as a lit 3D voxel scene by reading the
+game's memory. Your games stay on your device.*
 
 ## Regras do projeto
 
@@ -46,6 +51,7 @@ bring your own ROM; it stays on your device.*
 | L, R | `A`, `S` | botões de ombro |
 | Start, Select | `Enter`, `Backspace` | Start, Select |
 | Alternar 2D e 3D | `V` | botão de cima |
+| Inclinação da câmara | `C`, ou arrastar no ecrã | manípulo direito |
 | Pausa | `P` | botão central |
 | Avanço rápido, voltar atrás | `Espaço`, `R` (manter) | configurável |
 | Guardar e carregar o estado 1 | `F2`, `F4` | configurável |
@@ -54,7 +60,7 @@ bring your own ROM; it stays on your device.*
 
 Em ecrãs de toque aparecem botões no ecrã.
 
-## Perfis: de onde vêm a altura e os materiais
+## Outros jogos: perfis de altura e materiais
 
 Um jogo 2D não diz que um tile é uma parede ou um lago. Essa informação vem de
 um **perfil**: para cada tile, identificado pelo hash dos seus píxeis, a
@@ -108,6 +114,7 @@ dispositivo (IndexedDB) e retomado ao abrir a mesma ROM.
 core mGBA (WebAssembly, na sua própria thread)
    │  no fim de cada frame: VRAM, OAM, paletas e registos de vídeo
    ▼
+src/voxel    vista em voxels: lê mapa, câmara e personagens da RAM e deduz as formas
 src/ppu      descodifica camadas, tiles e sprites (igual ao core, pixel a pixel)
 src/scene    perfil + análise: o que é mundo, o que é menu, se o ecrã é reconhecido
 src/render3d maqueta em Three.js: relevo, paredes, sprites em planos verticais,
@@ -142,7 +149,10 @@ rede.
 
 ## Limites conhecidos
 
-- **Jogos sem perfil ficam em 2D** até alguém fazer o perfil no editor. Não
+- **A vista em voxels só foi testada com o homebrew do repositório.** Nos jogos
+  a sério, as formas são deduzidas da arte e é de esperar que algumas saiam mal.
+- Combates, menus e ecrãs de título ficam sempre em 2D.
+- **Os outros jogos sem perfil ficam em 2D** até alguém fazer o perfil no editor. Não
   há perfis para jogos comerciais no repositório.
 - Precisa de WebGL 2 (mesmo para o 2D) e de um browser recente; só foi
   testado em Chrome.
