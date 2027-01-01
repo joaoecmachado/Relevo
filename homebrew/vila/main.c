@@ -59,6 +59,9 @@ static struct {
 	u8 jump; /* quadros de salto que faltam */
 	u8 fade; /* 0 = imagem inteira, 16 = preto */
 	s8 fadeStep;
+	u8 scene, tick; /* passagem por uma porta: que parte, e há quantos quadros */
+	u8 doorX, doorY; /* célula da porta, em coordenadas da cópia */
+	u8 surf; /* 1 = a saltar para a montada, 2 = em cima dela */
 	u8 load; /* quadros de carregamento que faltam: ecrã preto e outra rotina ativa */
 	u8 warpTo, warpX, warpY;
 	u8 homeX, homeY;
@@ -140,6 +143,34 @@ static void draw_block(int tx, int ty, u16 block) {
 		TILEMAP(0)[to] = layer == 1 ? 0 : e[i + 4];
 	}
 }
+/* A porta desenha-se só no ecrã (o mapa não muda): 0 = fechada, 1 = meia aberta, 2 = aberta. */
+#define DOOR_TILE 1016
+static void draw_door(int frame) {
+	if (frame) {
+		dma(DoorTiles + (frame - 1) * DOOR_ROWS * 4 * 8, (void*) (0x06000000 + DOOR_TILE * 32), DOOR_ROWS * 4 * 32);
+	}
+	for (int k = 0; k < DOOR_ROWS; ++k) {
+		int y = g.doorY - (DOOR_ROWS - 1) + k;
+		int tx = gCameraOffset.xTile + (g.doorX - gSave.pos.x) * 2;
+		int ty = gCameraOffset.yTile + (y - gSave.pos.y) * 2;
+		u16 block = block_at(g.doorX, y);
+		draw_block(tx, ty, block);
+		if (!frame) {
+			continue;
+		}
+		/* a paleta é a da casa: a que o metatile fechado usa */
+		u32 id = block & 0x3FF;
+		const struct Tileset* set = id < NUM_PRIMARY ? gMapHeader.layout->primary : gMapHeader.layout->secondary;
+		const u16* e = set->metatiles + (id < NUM_PRIMARY ? id : id - NUM_PRIMARY) * 8;
+		for (int i = 0; i < 4; ++i) {
+			int to = ((ty + (i >> 1)) & 31) * 32 + ((tx + (i & 1)) & 31);
+			u16 palette = e[4 + i] & 0xF000;
+			TILEMAP(2)[to] = palette | (DOOR_TILE + k * 4 + i);
+			TILEMAP(1)[to] = palette;
+			TILEMAP(0)[to] = 0;
+		}
+	}
+}
 /* Janela de 16x16 células à volta da câmara; `from` em coordenadas da cópia. */
 static void draw_area(int col, int row, int cols, int rows) {
 	for (int j = row; j < row + rows; ++j) {
@@ -195,7 +226,7 @@ static void load_palettes(void) {
 	for (int i = 0; i < 16; ++i) {
 		gPlttUnfaded[15 * 16 + i] = FontPalette[i];
 	}
-	for (int i = 0; i < 80; ++i) {
+	for (int i = 0; i < 96; ++i) {
 		gPlttUnfaded[256 + i] = ObjPalettes[i];
 	}
 }
@@ -268,6 +299,9 @@ static int object_at(int x, int y, int except) {
 	return -1;
 }
 static int blocked(int x, int y, int except) {
+	if (!except && g.surf) {
+		return behavior_at(x, y) != MB_WATER || object_at(x, y, except) >= 0;
+	}
 	return (block_at(x, y) & 0xC00) || object_at(x, y, except) >= 0;
 }
 
@@ -304,7 +338,40 @@ static void place_sprite(int i, int left, int jumping) {
 	s->oam[2] = frame | (2 << 10) | (o->graphicsId << 12);
 	s->invisible = 0;
 }
-static u16 OamBuffer[4 * 32];
+/* A montada não é uma personagem: é um sprite à parte, 8 píxeis abaixo de quem leva. */
+#define MOUNT 20
+static void place_mount(void) {
+	struct Sprite* s = &gSprites[MOUNT];
+	const struct Sprite* rider = &gSprites[0];
+	if (!g.surf) {
+		s->inUse = 0;
+		return;
+	}
+	if (g.surf == 1 && !s->inUse) {
+		for (u32 k = 0; k < sizeof(*s); ++k) {
+			((u8*) s)[k] = 0;
+		}
+		s->inUse = 1;
+		s->coordOffsetEnabled = 1;
+		s->centerToCornerX = s->centerToCornerY = -16;
+		s->subpriority = 150;
+	}
+	int dir = gObjectEvents[0].facing;
+	int bob = (g.total >> 4) & 3;
+	s->y2 = bob == 0 ? 0 : bob == 2 ? -2 : -1;
+	/* enquanto se salta para cima dela, espera no seu sítio */
+	int left = g.surf == 1 ? g.step : 0;
+	s->x = rider->x + (dir == LEFT ? -left : dir == RIGHT ? left : 0);
+	s->y = rider->y + 8 + (dir == UP ? -left : dir == DOWN ? left : 0);
+	if (g.surf == 2) {
+		gSprites[0].y2 = s->y2;
+		gSprites[0].oam[0] = ((rider->y + rider->y2 + rider->centerToCornerY + gCoordOffsetY) & 0xFF) | 0x8000;
+	}
+	s->oam[0] = (s->y + s->y2 - 16 + gCoordOffsetY) & 0xFF;
+	s->oam[1] = ((s->x - 16 + gCoordOffsetX) & 0x1FF) | ((dir == RIGHT) << 12) | 0x8000;
+	s->oam[2] = (OBJ_MOUNT + (dir == UP ? 16 : dir == DOWN ? 0 : 32)) | (2 << 10) | (5 << 12);
+}
+static u16 OamBuffer[4 * 33];
 static void build_oam(void) {
 	int n = 0;
 	/* de baixo para cima: quem está mais a sul fica à frente */
@@ -313,7 +380,7 @@ static void build_oam(void) {
 			const struct Sprite* s = &gSprites[i];
 			int sy = s->y + s->centerToCornerY + gCoordOffsetY + (gObjectEvents[i].graphicsId >= 3 ? 16 : 32);
 			int sx = s->x + s->centerToCornerX + gCoordOffsetX;
-			if (sy != y || sx < -32 || sx > 240 || n > 28) {
+			if (sy != y || sx < -32 || sx > 240 || n > 28 || s->invisible) {
 				continue;
 			}
 			if (s->subspriteTables) {
@@ -334,7 +401,13 @@ static void build_oam(void) {
 			}
 		}
 	}
-	for (; n < 32; ++n) {
+	if (gSprites[MOUNT].inUse) {
+		for (int k = 0; k < 3; ++k) {
+			OamBuffer[n * 4 + k] = gSprites[MOUNT].oam[k];
+		}
+		++n;
+	}
+	for (; n < 33; ++n) {
 		OamBuffer[n * 4] = 0x0200;
 	}
 }
@@ -394,6 +467,20 @@ static void move_camera(void) {
 		draw_area(0, g.dy > 0 ? 15 : 0, 16, 1);
 	}
 }
+enum { NO_SCENE, ENTER_OPEN, ENTER_WALK, ENTER_CLOSE, LEAVE_WAIT, LEAVE_WALK, LEAVE_CLOSE };
+
+static void take_step(int dir) {
+	struct ObjectEvent* o = &gObjectEvents[0];
+	o->facing = dir;
+	g.dx = dir == RIGHT ? 1 : dir == LEFT ? -1 : 0;
+	g.dy = dir == DOWN ? 1 : dir == UP ? -1 : 0;
+	o->previousCoords = o->currentCoords;
+	o->currentCoords.x += g.dx;
+	o->currentCoords.y += g.dy;
+	g.speed = 1;
+	g.step = 16;
+	move_camera();
+}
 static void begin_step(int dir) {
 	struct ObjectEvent* o = &gObjectEvents[0];
 	o->facing = dir;
@@ -408,17 +495,23 @@ static void begin_step(int dir) {
 		g.warpTo = g.homeX > 20 ? LAB : ROOM;
 		g.warpX = g.warpTo == LAB ? 7 : 5;
 		g.warpY = g.warpTo == LAB ? 12 : 7;
-		g.fadeStep = 1;
+		g.doorX = x;
+		g.doorY = y;
+		g.scene = ENTER_OPEN;
+		g.tick = 0;
 		return;
 	}
 	if (dir == DOWN && behavior == 0x65 && g.current >= ROOM) {
 		g.warpTo = TOWN;
 		g.warpX = g.homeX;
-		g.warpY = g.homeY;
+		g.warpY = g.homeY - 1; /* chega-se em cima da porta, aberta */
 		g.fadeStep = 1;
 		return;
 	}
-	if (dir == DOWN && behavior == 0x3B && !blocked(x, y + 1, 0)) {
+	if (g.surf && !(block_at(x, y) & 0xC00) && object_at(x, y, 0) < 0) {
+		g.surf = 0; /* de volta a terra */
+	}
+	if (dir == DOWN && behavior == 0x3B && !g.surf && !blocked(x, y + 1, 0)) {
 		g.jump = 32;
 	} else if (blocked(x, y, 0)) {
 		return;
@@ -432,7 +525,7 @@ static void begin_step(int dir) {
 }
 static void walk(void) {
 	struct ObjectEvent* o = &gObjectEvents[0];
-	if (!g.step) {
+	if (!g.step && !g.scene) {
 		int dir = g.keys & KEY_DOWN ? DOWN : g.keys & KEY_UP ? UP : g.keys & KEY_LEFT ? LEFT : g.keys & KEY_RIGHT ? RIGHT : 0;
 		if (g.jump) {
 			o->previousCoords = o->currentCoords;
@@ -455,6 +548,40 @@ static void walk(void) {
 	}
 	gCoordOffsetX = g.totalX - gCameraPanX;
 	gCoordOffsetY = g.totalY - gCameraPanY - 8;
+}
+/* Entrar e sair de uma casa: a porta abre, passa-se, a porta fecha. */
+static void door_scene(void) {
+	int t = g.tick++;
+	switch (g.scene) {
+	case ENTER_OPEN:
+		if (t == 0 || t == 5) {
+			draw_door(t ? 2 : 1);
+		} else if (t == 10) {
+			take_step(UP);
+			g.scene = ENTER_WALK;
+		}
+		break;
+	case ENTER_WALK:
+	case LEAVE_WALK:
+		if (!g.step) {
+			g.scene = g.scene == ENTER_WALK ? ENTER_CLOSE : LEAVE_CLOSE;
+			g.tick = 0;
+		}
+		break;
+	case LEAVE_WAIT:
+		if (!g.fadeStep) {
+			take_step(DOWN);
+			g.scene = LEAVE_WALK;
+		}
+		break;
+	default:
+		if (t == 0 || t == 5) {
+			draw_door(t ? 0 : 1);
+		} else if (t == 8) {
+			g.fadeStep = g.scene == ENTER_CLOSE;
+			g.scene = NO_SCENE;
+		}
+	}
 }
 static void wander(int i) {
 	struct ObjectEvent* o = &gObjectEvents[i];
@@ -512,6 +639,10 @@ static void talk(void) {
 		text = g.npc[who]->text;
 	} else if (g.current == TOWN && x == 14 + OFFSET && y == 12 + OFFSET) {
 		text = TextSign;
+	} else if (!g.surf && behavior_at(x, y) == MB_WATER) {
+		g.surf = 1;
+		take_step(o->facing);
+		g.jump = 16;
 	}
 	if (text) {
 		draw_box(text, 15, 2);
@@ -526,6 +657,12 @@ static void talk(void) {
 static void loading(void) {
 	if (g.load == LOAD_FRAMES - 4) {
 		enter_map(g.warpTo, g.warpX, g.warpY, g.warpTo >= ROOM ? UP : DOWN);
+		if (g.warpTo == TOWN) {
+			g.doorX = g.warpX + OFFSET;
+			g.doorY = g.warpY + OFFSET;
+			g.scene = LEAVE_WAIT;
+			draw_door(2);
+		}
 	}
 	apply_fade();
 	if (!--g.load) {
@@ -535,6 +672,9 @@ static void loading(void) {
 }
 
 static void overworld(void) {
+	if (g.scene == LEAVE_WAIT) {
+		door_scene();
+	}
 	if (g.fadeStep) {
 		g.fade += g.fadeStep;
 		if (g.fade == 16) {
@@ -554,7 +694,13 @@ static void overworld(void) {
 			talk();
 		}
 		if (!g.box) {
+			if (g.scene) {
+				door_scene();
+			}
 			walk();
+			if (g.surf == 1 && !g.step) {
+				g.surf = 2;
+			}
 		}
 	}
 	for (int i = 1; i < g.objects; ++i) {
@@ -562,7 +708,9 @@ static void overworld(void) {
 			wander(i);
 		}
 	}
-	place_sprite(0, g.step, g.jump);
+	place_sprite(0, g.step, g.surf == 1 ? g.jump * 2 : g.jump);
+	gSprites[0].invisible = g.scene == ENTER_CLOSE || g.scene == LEAVE_WAIT || (g.fadeStep == 1 && g.current == TOWN);
+	place_mount();
 	for (int i = 1; i < g.objects; ++i) {
 		place_sprite(i, g.npcStep[i], 0);
 	}

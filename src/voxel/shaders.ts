@@ -350,10 +350,13 @@ uniform mat4 projectionMatrix;
 uniform float uRise;
 uniform vec3 uSunDir;
 uniform float uWaterDrop;
+uniform vec3 cameraPosition;
 in vec3 position;
 in vec4 aPos;   // centro x, chão, z, altura acima do chão
 in vec4 aRect;  // canto (x, y) relativo ao centro e à base, largura, altura
 in vec4 aTile;  // tile, paleta, inversão (1 = x, 2 = y), deitado
+in vec2 aFront; // plano z à frente do qual se desenha, e 1 se for só através do vão da porta
+out vec3 vDoor; // ponto desse plano (x, y em píxeis), e o mesmo 1
 out vec2 vPx;
 flat out vec4 vTile;
 flat out vec2 vSize;
@@ -387,7 +390,16 @@ void main() {
   vSize = aRect.zw;
   vWorld = p;
   vFeet = vec3(aPos.x, aPos.y * uRise, aPos.z);
-  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+  vec3 seen = p;
+  vDoor = vec3(0.0);
+#if !defined(SHADOW) && !defined(MIRROR)
+  if (aFront.x > p.z && cameraPosition.z > aFront.x + 1.0) {
+    // o mesmo sítio no ecrã, mas à profundidade do plano: o que lá está não a tapa
+    seen = cameraPosition + (p - cameraPosition) * ((aFront.x - cameraPosition.z) / (p.z - cameraPosition.z));
+    vDoor = vec3(seen.x, seen.y / uRise, aFront.y);
+  }
+#endif
+  gl_Position = projectionMatrix * viewMatrix * vec4(seen, 1.0);
 #ifndef SHADOW
   if (aTile.w < 0.5) {
     // a perspetiva inclinaria as figuras para fora nas bordas do ecrã: ficam direitas
@@ -422,14 +434,28 @@ vec4 pixelAt(ivec2 p) {
 }
 `;
 
+/** O vão da porta que está a abrir (ver doors.ts): origem em píxeis e recorte. */
+const OPENING_TEST = /* glsl */ `
+uniform sampler2D uOpening;
+uniform vec2 uDoor;
+bool throughDoor(vec2 at) {
+  ivec2 p = ivec2(floor(at - uDoor));
+  if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, textureSize(uOpening, 0)))) return false;
+  return texelFetch(uOpening, p, 0).r > 0.5;
+}
+`;
+
 export const FIGURE_FRAGMENT = /* glsl */ `
 ${PRECISION}
 ${LIGHT}
 ${FIGURE_TEXEL}
+${OPENING_TEST}
 in vec3 vWorld;
+in vec3 vDoor;
 flat in vec3 vFeet;
 out vec4 outColor;
 void main() {
+  if (vDoor.z > 0.5 && !throughDoor(vDoor.xy)) discard;
   // as mesmas fronteiras suaves do atlas, feitas à mão
   vec2 width = max(fwidth(vPx), vec2(1e-4));
   vec2 t = vPx - 0.5;
@@ -466,6 +492,90 @@ void main() {
   if (pixelAt(ivec2(vPx)).a < 0.5) discard;
   outColor = vec4(1.0);
 }
+`;
+
+/** A porta a abrir: os tiles que o jogo tem no ecrã, encostados à fachada e só onde mudou alguma coisa. */
+export const DOOR_VERTEX = /* glsl */ `
+${PRECISION}
+uniform mat4 viewMatrix;
+uniform mat4 projectionMatrix;
+uniform float uRise;
+in vec3 position;
+in vec4 aPos;  // canto inferior esquerdo de um tile, e a sua ordem
+in vec4 aTile; // tile, paleta, inversão
+out vec2 vPx;
+flat out vec4 vTile;
+flat out vec2 vSize;
+out vec3 vWorld;
+out vec2 vAt;
+void main() {
+  vPx = position.xy * 8.0;
+  vTile = aTile;
+  vSize = vec2(8.0);
+  vAt = aPos.xy + vec2(vPx.x, 8.0 - vPx.y);
+  vWorld = vec3(vAt.x, vAt.y * uRise, aPos.z + 0.25 + aPos.w * 0.05);
+  gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+}
+`;
+export const DOOR_FRAGMENT = /* glsl */ `
+${PRECISION}
+${LIGHT}
+${FIGURE_TEXEL}
+${OPENING_TEST}
+in vec3 vWorld;
+in vec2 vAt;
+out vec4 outColor;
+void main() {
+  if (!throughDoor(vAt)) discard;
+  vec4 texel = pixelAt(ivec2(floor(vPx)));
+  if (texel.a < 0.5) discard;
+  outColor = vec4(finish(toLinear(texel.rgb) * lightAt(vWorld, vec3(0.0, 0.0, 1.0)), vWorld), 1.0);
+}
+`;
+
+/** A montada na água (ver mount.ts). */
+export const MOUNT_VERTEX = /* glsl */ `
+${PRECISION}
+uniform mat4 viewMatrix;
+uniform mat4 projectionMatrix;
+uniform float uRise;
+uniform vec3 uPlace;
+uniform vec3 uSprite; // tile, paleta, inversão
+in vec3 position;
+in vec2 aUv;
+in vec3 aNormal;
+out vec2 vPx;
+flat out vec4 vTile;
+flat out vec2 vSize;
+out vec3 vWorld;
+out vec3 vNormal;
+void main() {
+  vPx = aUv;
+  vTile = vec4(uSprite, 0.0);
+  vSize = vec2(32.0);
+  vNormal = aNormal;
+  vWorld = uPlace + position;
+  vWorld.y *= uRise;
+  gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+}
+`;
+export const MOUNT_FRAGMENT = /* glsl */ `
+${PRECISION}
+${LIGHT}
+${FIGURE_TEXEL}
+in vec3 vWorld;
+in vec3 vNormal;
+out vec4 outColor;
+void main() {
+  vec4 texel = pixelAt(ivec2(floor(vPx)));
+  if (texel.a < 0.5) discard;
+  outColor = vec4(finish(toLinear(texel.rgb) * lightAt(vWorld, normalize(vNormal)), vWorld), 1.0);
+}
+`;
+export const PLAIN_DEPTH_FRAGMENT = /* glsl */ `
+precision highp float;
+out vec4 outColor;
+void main() { outColor = vec4(1.0); }
 `;
 
 /** Mancha escura junto aos pés: prende a personagem ao chão. */

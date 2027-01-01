@@ -1160,16 +1160,21 @@ export class App {
    * e os sprites que não estão presos ao mundo, como as setas dos menus.
    */
   private drawVoxelHud(field: FieldState): void {
-    const world: { x: number; y: number; tile: number }[] = [];
+    const world: { x: number; y: number; tile: number; bank: number }[] = [];
     for (const s of field.sprites) {
-      for (const p of s.parts ?? [{ x: 0, y: 0, tile: s.tile }]) world.push({ x: s.x + p.x - field.camX, y: s.y - s.lift + p.y - field.camY, tile: p.tile });
+      for (const p of s.parts ?? [{ x: 0, y: 0, tile: s.tile }]) world.push({ x: s.x + p.x - field.camX, y: s.y - s.lift + p.y - field.camY, tile: p.tile, bank: s.palette });
     }
     this.frame.compose(this.hudPixels, {
       backdrop: false,
       overlay: true,
       layers: [1, 0, 0, 0],
-      // a OAM é a do frame anterior: daí a folga na posição
-      sprite: (sp) => sp.bank !== field.weatherPalette && !world.some((w) => w.tile === sp.tile && Math.abs(w.x - sp.x) <= 8 && Math.abs(w.y - sp.y) <= 8),
+      // a OAM é a do frame anterior: daí a folga na posição, e no desenho quando a figura acabou de mudar de pose
+      sprite: (sp) =>
+        sp.bank !== field.weatherPalette &&
+        !world.some((w) => {
+          const away = Math.max(Math.abs(w.x - sp.x), Math.abs(w.y - sp.y));
+          return away <= 8 && (w.tile === sp.tile || (away <= 2 && w.bank === sp.bank));
+        }),
     });
     this.hudCtx.putImageData(this.hudImage, 0, 0);
   }

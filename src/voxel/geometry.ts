@@ -43,7 +43,7 @@ export interface MeshData {
   height: number;
 }
 
-type V3 = [number, number, number];
+export type V3 = [number, number, number];
 
 export class MeshBuilder {
   private position = new Float32Array(3 * 4096);
@@ -119,7 +119,7 @@ const unit = (x: number, y: number, z: number): V3 => {
   const l = Math.hypot(x, y, z) || 1;
   return [x / l, y / l, z / l];
 };
-const UP: V3 = [0, 1, 0];
+export const UP: V3 = [0, 1, 0];
 const FRONT: V3 = [0, 0, 1];
 const LEFT: V3 = [-1, 0, 0];
 const RIGHT: V3 = [1, 0, 0];

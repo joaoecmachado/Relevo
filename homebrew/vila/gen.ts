@@ -694,6 +694,32 @@ primary.attributes.push(VARIANT === 'F' ? (1 << 29) >>> 0 : 1 << 12);
 const borderRoom = [nothing, nothing, nothing, nothing].map((id) => id | 0xc00);
 const borderRoute = [gridRoute[2 * W + 0]!, gridRoute[2 * W + 1]!, gridRoute[3 * W + 0]!, gridRoute[3 * W + 1]!];
 
+// ------------------------------------------------------------------- portas
+
+/**
+ * Animação das portas das casas: meia aberta e aberta. Os jogos escrevem-na nos
+ * últimos tiles da memória e só no ecrã, sem tocar no mapa: uma célula de alto
+ * na disposição F, duas nas outras.
+ */
+const DOOR_ROWS = VARIANT === 'F' ? 1 : 2;
+const doorTiles: Uint8Array[] = [];
+{
+  const row = town.cells.findIndex((c) => c.behavior === MB.DOOR);
+  const x0 = (row % W) * 16;
+  const y1 = (Math.floor(row / W) + 1) * 16;
+  for (const leaf of [6, 2]) {
+    const px = (x: number, y: number) => {
+      const i = x - 2;
+      const j = y1 - 1 - y; // linhas a contar do chão
+      const inside = i > 0 && i < 11 && j < 19;
+      if (!inside) return town.objects.get(x0 + x, y) & 15;
+      if (i <= leaf) return i === leaf ? 1 : 12; // a folha, encostada a oeste
+      return j < 3 ? 12 : 1; // lá dentro está escuro; no chão vê-se a soleira
+    };
+    for (let ty = DOOR_ROWS * 2; ty > 0; ty--) for (const tx of [0, 8]) doorTiles.push(new Uint8Array(64).map((_, k) => px(tx + (k & 7), y1 - ty * 8 + (k >> 3))));
+  }
+}
+
 // -------------------------------------------------------------- personagens
 
 const FRONT = [
@@ -727,12 +753,32 @@ const OBJ_BALL = cut(16, 16, (x, y) => {
   const d = Math.hypot(x - 7.5, y - 8.5);
   return d > 5 ? 0 : d > 4 ? 1 : y < 9 ? (x < 7 && y < 7 ? 3 : 2) : 5;
 });
+/** Tartaruga que leva a personagem pela água: de frente, de costas e de lado (a olhar para oeste). */
+const turtle = (view: 'front' | 'back' | 'side') => (x: number, y: number): number => {
+  const shell = Math.hypot((x - 15.5) / 12.5, (y - 15) / 10);
+  if (shell <= 1) {
+    if (shell > 0.9) return 1;
+    const ring = Math.hypot((x - 15.5) / 12.5, (y - 13) / 10);
+    if (Math.abs(ring - 0.55) < 0.06) return 2;
+    return ring < 0.55 ? (x + y < 26 ? 5 : 4) : (Math.floor((Math.atan2(y - 13, x - 15.5) + Math.PI) * 1.6) & 1 ? 3 : 4);
+  }
+  const [hx, hy] = view === 'front' ? [15.5, 25] : view === 'back' ? [15.5, 5] : [4.5, 17];
+  const head = Math.hypot((x - hx) / 4.6, (y - hy) / 4.2);
+  if (head <= 1) return head > 0.78 ? 1 : view !== 'back' && y === Math.round(hy) && (view === 'side' ? x === hx - 1.5 : Math.abs(x - hx) === 1.5) ? 1 : y < hy - 1 ? 7 : 6;
+  for (const [px, py] of [[5, 9], [26, 9], [6, 23], [25, 23]] as const) {
+    const paw = Math.hypot((x - px) / 4.4, (y - py) / 2.8);
+    if (paw <= 1) return paw > 0.72 ? 1 : 6;
+  }
+  return 0;
+};
+const OBJ_MOUNT = (['front', 'back', 'side'] as const).map((view) => cut(32, 32, turtle(view)))[0]!;
 const OBJ_PALS = [
   ['#000000', '#241c22', '#d94b3e', '#f3c7a0', '#3f6fc0', '#3a4258', '#f2ebda'],
   ['#000000', '#241c22', '#7a4a9c', '#f3c7a0', '#e8e2f1', '#6a8a4a', '#8b5b35'],
   ['#000000', '#241c22', '#a9a9b5', '#e9b890', '#5a8f5f', '#6a4b38', '#2b2633'],
   ['#000000', '#3a2412', '#a8763e', '#f8d34c', '#c98f4e'],
   ['#000000', '#241c22', '#7a4a9c', '#c9a6e8', '#ffffff', '#f2c84a'],
+  ['#000000', '#3b2a1c', '#7c5a2e', '#b98a45', '#d3a75c', '#efcf86', '#7fb35a', '#a9d67c'],
 ];
 
 // ------------------------------------------------------------------- letras
@@ -803,6 +849,7 @@ for (const [name, grid, map, border, set] of [['Town', gridTown, town, borderTow
   arr('u16', `Border${name}`, [...border]);
   c += `const struct MapLayout Layout${name} = {${map.w}, ${map.h}, Border${name}, Grid${name}, &TilesetPrimary, &Tileset${set}, 2, 2};\n`;
 }
+arr('u32', 'DoorTiles', words(doorTiles.flatMap(pack)));
 arr('u32', 'ObjTiles', words(objTiles.flatMap(pack)));
 c += `const u32 ObjTileBytes = ${objTiles.length * 32};\n`;
 arr('u16', 'ObjPalettes', OBJ_PALS.flatMap(pal16));
@@ -817,11 +864,11 @@ const LINES: Record<string, string[]> = {
   Room: ['TANTOS LIVROS!', ''],
   Lab: ['CADA MÓVEL TEM FRENTE,', 'TAMPO E LADOS.'],
   Ball: ['ESTÁ POUSADA NA MESA.', ''],
-  Help: ['RELEVO VILA', '', 'SETAS: ANDAR', 'B: CORRER', 'A: FALAR E LER', 'SELECT: ESTA AJUDA', '', 'A ESTRADA FICA A NORTE.', 'NAS CASAS ENTRA-SE', 'PELA PORTA.', '', ''],
+  Help: ['RELEVO VILA', '', 'SETAS: ANDAR', 'B: CORRER', 'A: FALAR E LER', 'SELECT: ESTA AJUDA', '', 'A ESTRADA FICA A NORTE.', 'NAS CASAS ENTRA-SE', 'PELA PORTA. JUNTO AO LAGO', 'O A CHAMA A TARTARUGA.', ''],
 };
 for (const [name, lines] of Object.entries(LINES)) arr('u8', `Text${name}`, lines.flatMap((l) => [...text(l.padEnd(26, ' ').slice(0, 26))]));
 writeFileSync(join(out, 'assets.c'), c);
-writeFileSync(join(out, 'assets.h'), `/* Gerado por homebrew/vila/gen.ts */\n#define NUM_PRIMARY ${PRIMARY}\n#define NUM_PRIMARY_PALS ${NUM_PRIMARY_PALS}\n#define MB_WATER ${MB.WATER}\n#define GLYPH_SPACE ${GLYPH.get(' ')}\n#define TILE_FRAME ${FRAME_TILE}\n#define OBJ_CHEST ${OBJ_CHEST}\n#define OBJ_BALL ${OBJ_BALL}\n`);
+writeFileSync(join(out, 'assets.h'), `/* Gerado por homebrew/vila/gen.ts */\n#define NUM_PRIMARY ${PRIMARY}\n#define NUM_PRIMARY_PALS ${NUM_PRIMARY_PALS}\n#define MB_WATER ${MB.WATER}\n#define GLYPH_SPACE ${GLYPH.get(' ')}\n#define TILE_FRAME ${FRAME_TILE}\n#define OBJ_CHEST ${OBJ_CHEST}\n#define OBJ_BALL ${OBJ_BALL}\n#define OBJ_MOUNT ${OBJ_MOUNT}\n#define DOOR_ROWS ${DOOR_ROWS}\n`);
 
 // imagem de conferência (não vai para o repositório)
 function png(path: string, map: MapDef): void {

@@ -736,6 +736,27 @@ licenças diferentes, e isso decidiu o que se pôde aproveitar:
 - Experimentou-se prender a água à grelha de píxeis do jogo, para condizer com o
   resto. De perto a espuma e os brilhos partiam-se, e ficou a lisa.
 
+### Portas que abrem e a travessia da água (`doors.ts`, `mount.ts`)
+
+- **A porta só existe no ecrã.** O jogo desenha a animação nos últimos tiles da
+  memória de vídeo e aponta para eles as células da porta, mas o mapa em RAM fica
+  igual. Como a maqueta se faz do mapa, a porta nunca abria. Agora comparam-se os
+  dois: uma célula que no ecrã usa esses tiles, e no mapa não, é uma porta em
+  movimento. Serve para portas de uma, duas ou quatro células.
+- **Só se desenha o que mudou.** O vão são os píxeis diferentes da porta fechada;
+  desenham-se encostados à fachada, e o resto da casa não se toca.
+- **Quem entra vê-se através do vão.** A personagem é desenhada à profundidade da
+  fachada e recortada pelo vão, em vez de se abrir um buraco na casa: desaparece
+  atrás da ombreira e do lintel, sem refazer a malha.
+- **A montada lê-se como um móvel**, coluna a coluna: as linhas de baixo são a
+  frente e as outras o dorso, deitado. De pé, como os outros sprites, era uma
+  placa espetada na água. Reconhece-se pela posição (um sprite de 32x32, oito
+  píxeis abaixo de quem leva), e não por uma lista de gráficos.
+- **Quem vai montado nunca é tapado pela montada**, porque no jogo está sempre à
+  frente dela.
+- **A vila de teste** ganhou portas que abrem da mesma maneira e uma tartaruga que
+  atravessa o lago (o A, virado para a água).
+
 ### Porque não se usou um dos projetos que já existem
 
 Pesquisado a meio do trabalho (devia ter sido no início). Há vários:
@@ -794,6 +815,10 @@ Sem rodeios.
   de um, mas só foram postas à prova na bancada e na vila. As da terceira volta
   foram confirmadas por números, não por imagens; as da quarta esperam pelo
   relatório seguinte. Só se verificou um dos cinco jogos.
+- **As portas, a montada e a chegada a um mapa novo num jogo a sério.** Foram
+  feitas a partir do que se sabe da memória destes jogos e postas à prova só na
+  vila, que imita essa disposição. A altura da montada (oito píxeis) é uma
+  escolha: a figura de um jogo pode pedir outra.
 - **Os móveis num jogo a sério**, depois da mudança. A oficina do homebrew
   copia os casos vistos numa captura, mas foi desenhada por quem escreveu as
   regras.

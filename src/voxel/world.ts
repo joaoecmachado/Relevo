@@ -292,6 +292,36 @@ export class BuiltMap {
     if (n) out.setRGB(r / n, g / n, b / n);
   }
 
+  private readonly fronts = new Map<Stamp, StampImage>();
+  /**
+   * Onde está a frente do que está desenhado numa célula: o plano z, a altura
+   * do chão em que assenta e a do fundo da célula acima dele. É onde se abre
+   * uma porta.
+   */
+  frontAt(cx: number, cy: number): { z: number; ground: number; y: number } {
+    const { region, shapes } = this;
+    const x = cx - region.x0;
+    const y = cy - region.y0;
+    for (const p of shapes.placements) {
+      const { stamp } = p;
+      const row = y - (p.y - stamp.h + 1);
+      if (x < p.x || x >= p.x + stamp.w || row < 0 || row >= stamp.h || stamp.ids[row * stamp.w + x - p.x]! < 0) continue;
+      let image = this.fronts.get(stamp);
+      if (!image) this.fronts.set(stamp, (image = new StampImage(stamp, this.pair.atlas.art)));
+      const empty = image.h - image.bottom;
+      return { z: (p.y + region.y0 + 1) * CELL - empty, ground: baseHeight(region, shapes, p), y: (stamp.h - 1 - row) * CELL - empty };
+    }
+    const wall = shapes.walls.find((w) => w.x === x && y >= w.from && y < w.to);
+    if (wall) return { z: (wall.to + region.y0) * CELL - shapes.inset, ground: 0, y: (wall.to - y - 1) * CELL };
+    const z = (cy + 1) * CELL;
+    return { z, ground: this.heightAt(cx * CELL + 8, z + 4) ?? 0, y: 0 };
+  }
+
+  /** Metatile de uma célula do mapa, ou -1 fora dele. */
+  idAt(x: number, y: number): number {
+    return x >= 0 && y >= 0 && x < this.map.w && y < this.map.h ? this.cells[y * this.map.w + x]! & 0x3ff : -1;
+  }
+
   private furniture: Map<number, Placement> | null = null;
 
   /**

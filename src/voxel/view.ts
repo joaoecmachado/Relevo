@@ -6,10 +6,12 @@
 import * as THREE from 'three';
 import type { VideoSnapshot } from '../ppu/snapshot';
 import type { Daylight, Effects } from '../settings';
-import { MetatileArt } from './art';
+import { CELL, MetatileArt } from './art';
 import { AtlasPainter, carryFade, fitFade, PairAtlas, toRgba } from './atlas';
 import type { Bus } from './bus';
 import { CAVE, INDOOR, lightAt, modernLight } from './daylight';
+import { OPENING, openingOf, readDoors } from './doors';
+import type { DoorCell } from './doors';
 import { readField, readPlace } from './field';
 import type { FieldSprite, FieldState, Place } from './field';
 import type { GameLayout } from './games';
@@ -17,8 +19,10 @@ import { WATER_DROP } from './geometry';
 import { borderCell, connectionOrigin, isIndoor, liveCells, mapHeaderAddress, readMap, romCells } from './maps';
 import type { MapInfo } from './maps';
 import { noiseTexture, TRACKS } from './meadow';
+import { MOUNT_SIZE, mountModel } from './mount';
+import type { MountModel } from './mount';
 import { buildRegion } from './region';
-import { APRON_FRAGMENT, APRON_VERTEX, BLOB_FRAGMENT, BLOB_VERTEX, FIGURE_DEPTH_FRAGMENT, FIGURE_FRAGMENT, FIGURE_VERTEX, FULLSCREEN_VERTEX, POST_FRAGMENT, SKY_FRAGMENT } from './shaders';
+import { APRON_FRAGMENT, APRON_VERTEX, BLOB_FRAGMENT, BLOB_VERTEX, DOOR_FRAGMENT, DOOR_VERTEX, FIGURE_DEPTH_FRAGMENT, FIGURE_FRAGMENT, FIGURE_VERTEX, FULLSCREEN_VERTEX, MOUNT_FRAGMENT, MOUNT_VERTEX, PLAIN_DEPTH_FRAGMENT, POST_FRAGMENT, SKY_FRAGMENT } from './shaders';
 import { decodePalettes, decodeTiles, MetatileTable } from './tileset';
 import { BuiltMap, LAYER_MAIN, LAYER_MIRROR, LAYER_SHADOW, LAYER_WATER, Pair } from './world';
 
@@ -57,7 +61,7 @@ export class VoxelView {
   private readonly spriteTex: THREE.DataTexture;
   private readonly spritePalette = new Uint8Array(256 * 4);
   private readonly spritePaletteTex: THREE.DataTexture;
-  private readonly figures: { geometry: THREE.InstancedBufferGeometry; pos: THREE.InstancedBufferAttribute; rect: THREE.InstancedBufferAttribute; tile: THREE.InstancedBufferAttribute };
+  private readonly figures: { geometry: THREE.InstancedBufferGeometry; pos: THREE.InstancedBufferAttribute; rect: THREE.InstancedBufferAttribute; tile: THREE.InstancedBufferAttribute; front: THREE.InstancedBufferAttribute };
   private readonly mirrored: VoxelView['figures'];
   private readonly apron: THREE.Mesh;
   private readonly apronColor = new THREE.Color();
@@ -143,6 +147,8 @@ export class VoxelView {
     this.figures = this.makeFigures();
     this.mirrored = this.makeFigures();
     this.addFigureMeshes();
+    this.addDoor();
+    this.addMount();
 
     const triangle = new THREE.BufferGeometry();
     triangle.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
@@ -182,19 +188,21 @@ export class VoxelView {
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0]), 3));
     geometry.setIndex([0, 1, 2, 0, 2, 3]);
-    const make = () => new THREE.InstancedBufferAttribute(new Float32Array(MAX_FIGURES * 4), 4).setUsage(THREE.DynamicDrawUsage) as THREE.InstancedBufferAttribute;
+    const make = (size = 4) => new THREE.InstancedBufferAttribute(new Float32Array(MAX_FIGURES * size), size).setUsage(THREE.DynamicDrawUsage) as THREE.InstancedBufferAttribute;
     const pos = make();
     const rect = make();
     const tile = make();
+    const front = make(2);
     geometry.setAttribute('aPos', pos);
     geometry.setAttribute('aRect', rect);
     geometry.setAttribute('aTile', tile);
+    geometry.setAttribute('aFront', front);
     geometry.instanceCount = 0;
-    return { geometry, pos, rect, tile };
+    return { geometry, pos, rect, tile, front };
   }
 
   private addFigureMeshes(): void {
-    const uniforms = { ...this.shared, uSprites: { value: this.spriteTex }, uPalette: { value: this.spritePaletteTex }, uMapping1d: { value: 1 } };
+    const uniforms = { ...this.shared, ...this.opening, uSprites: { value: this.spriteTex }, uPalette: { value: this.spritePaletteTex }, uMapping1d: { value: 1 } };
     const add = (geometry: THREE.BufferGeometry, layer: number, vertexShader: string, fragmentShader: string, defines: Record<string, string>, extra: Partial<THREE.ShaderMaterialParameters>, order = 0) => {
       const material = new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, uniforms, vertexShader, fragmentShader, defines, side: THREE.DoubleSide, ...extra });
       const mesh = new THREE.Mesh(geometry, material);
@@ -207,6 +215,172 @@ export class VoxelView {
     add(this.figures.geometry, LAYER_MAIN, FIGURE_VERTEX, FIGURE_FRAGMENT, {}, {}, 6);
     add(this.mirrored.geometry, LAYER_MIRROR, FIGURE_VERTEX, FIGURE_FRAGMENT, { MIRROR: '' }, {});
     add(this.figures.geometry, LAYER_SHADOW, FIGURE_VERTEX, FIGURE_DEPTH_FRAGMENT, { SHADOW: '' }, { colorWrite: false });
+  }
+
+  // ------------------------------------------------------------- portas
+
+  private readonly openingBytes = new Uint8Array(OPENING * OPENING);
+  private readonly opening = { uOpening: { value: new THREE.DataTexture(this.openingBytes, OPENING, OPENING, THREE.RedFormat) }, uDoor: { value: new THREE.Vector2() } };
+  private doorMesh!: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.RawShaderMaterial>;
+  /** A porta que está a abrir ou aberta: célula do canto inferior esquerdo, largura, e onde fica a fachada. */
+  private door: { key: string; x: number; y: number; w: number; front: { z: number; ground: number; y: number }; cells: DoorCell[] } | null = null;
+
+  private addDoor(): void {
+    const { geometry } = this.makeFigures();
+    const uniforms = { ...this.shared, ...this.opening, uSprites: { value: null }, uPalette: { value: null }, uMapping1d: { value: 1 } };
+    this.doorMesh = new THREE.Mesh(geometry, new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, uniforms, vertexShader: DOOR_VERTEX, fragmentShader: DOOR_FRAGMENT, side: THREE.DoubleSide }));
+    this.doorMesh.frustumCulled = false;
+    this.doorMesh.visible = false;
+    this.doorMesh.layers.set(LAYER_MAIN);
+    this.scene.add(this.doorMesh);
+  }
+
+  /** Procura uma porta em movimento e, se mudou, refaz o vão. */
+  private followDoor(snapshot: VideoSnapshot, field: FieldState): void {
+    const { bus, game, current } = this;
+    const { art } = current!.pair.atlas;
+    const entriesOf = (x: number, y: number) => {
+      const id = current!.idAt(x, y);
+      return id < 0 ? null : art.table.entries.subarray(id * 8, id * 8 + 8);
+    };
+    const all = readDoors(snapshot, bus!, game!, field.playerX, field.playerY, entriesOf);
+    if (!all.length) {
+      this.door = null;
+      this.doorMesh.visible = false;
+      return;
+    }
+    // a mais perto do jogador, e as células pegadas a ela
+    const far = (c: DoorCell) => Math.hypot(c.x - field.playerX, c.y - field.playerY);
+    const first = all.reduce((a, b) => (far(b) < far(a) ? b : a));
+    const cells = all.filter((c) => Math.abs(c.x - first.x) <= 1 && Math.abs(c.y - first.y) <= 2);
+    const x = Math.min(...cells.map((c) => c.x));
+    const y = Math.max(...cells.map((c) => c.y));
+    // os tiles de trabalho são os últimos 16
+    let sum = 0;
+    for (let i = (1024 - 16) * 32; i < 0x8000; i++) sum = (Math.imul(sum, 31) + snapshot.vram[i]!) | 0;
+    const key = `${current!.map.key}/${x}/${y}/${cells.map((c) => c.entries.join()).join('/')}/${sum}`;
+    if (this.door?.key !== key) {
+      const { romPalette } = current!.pair.atlas;
+      const shown = (cell: DoorCell, i: number): number => {
+        const q = ((i >> 7) & 1) * 2 + ((i >> 3) & 1);
+        for (let layer = 2; layer >= 0; layer--) {
+          const entry = cell.entries[layer * 4 + q]!;
+          const px = entry & 0x400 ? 7 - (i & 7) : i & 7;
+          const py = entry & 0x800 ? 7 - ((i >> 4) & 7) : (i >> 4) & 7;
+          const c = (snapshot.vram[(entry & 0x3ff) * 32 + py * 4 + (px >> 1)]! >> ((px & 1) * 4)) & 15;
+          if (c) return romPalette[((entry >> 12) << 4) | c]!;
+        }
+        return -1;
+      };
+      this.openingBytes.set(openingOf(cells, x, y, shown, (cell, i) => romPalette[art.color(current!.idAt(cell.x, cell.y), i)]!));
+      this.opening.uOpening.value.needsUpdate = true;
+      const w = Math.max(...cells.map((c) => c.x)) - x + 1;
+      this.door = { key, x, y, w, front: current!.frontAt(x, y), cells };
+    }
+    this.placeDoor();
+  }
+
+  private placeDoor(): void {
+    const { door, focus, doorMesh } = this;
+    if (!door) return;
+    const { atlas } = this.current!.pair;
+    const left = door.x * CELL - focus.x;
+    const bottom = door.front.ground + door.front.y - focus.y;
+    this.opening.uDoor.value.set(left, bottom);
+    doorMesh.material.uniforms.uSprites!.value = atlas.tiles;
+    doorMesh.material.uniforms.uPalette!.value = atlas.palette;
+    const pos = doorMesh.geometry.getAttribute('aPos') as THREE.InstancedBufferAttribute;
+    const tile = doorMesh.geometry.getAttribute('aTile') as THREE.InstancedBufferAttribute;
+    let n = 0;
+    for (const cell of door.cells) {
+      cell.entries.forEach((entry, k) => {
+        if (n >= MAX_FIGURES) return;
+        const q = k & 3;
+        pos.setXYZW(n, left + (cell.x - door.x) * CELL + (q & 1) * 8, bottom + (door.y - cell.y) * CELL + (q < 2 ? 8 : 0), door.front.z - focus.z, k >> 2);
+        tile.setXYZW(n, entry & 0x3ff, entry >> 12, (entry >> 10) & 3, 0);
+        n++;
+      });
+    }
+    pos.needsUpdate = tile.needsUpdate = true;
+    doorMesh.geometry.instanceCount = n;
+    doorMesh.visible = true;
+  }
+
+  /** Quem está no vão de uma porta aberta vê-se só através dele. */
+  private inDoorway(x: number, z: number): [number, number] | undefined {
+    const { door } = this;
+    if (!door || Math.abs(x - (door.x + door.w / 2) * CELL) > (door.w * CELL) / 2 + 2) return undefined;
+    const deep = door.front.z - z;
+    return deep > -0.5 && deep < 28 ? [door.front.z + 0.6, 1] : undefined;
+  }
+
+  // ------------------------------------------------------------ montada
+
+  private readonly mounts = new Map<number, { model: MountModel; geometry: THREE.BufferGeometry } | null>();
+  private readonly mountUniforms = { uPlace: { value: new THREE.Vector3() }, uSprite: { value: new THREE.Vector3() } };
+  private readonly mountMeshes: THREE.Mesh[] = [];
+
+  private addMount(): void {
+    const uniforms = { ...this.shared, ...this.mountUniforms, uSprites: { value: this.spriteTex }, uPalette: { value: this.spritePaletteTex }, uMapping1d: { value: 1 } };
+    const add = (layer: number, fragmentShader: string, extra: Partial<THREE.ShaderMaterialParameters>) => {
+      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, uniforms, vertexShader: MOUNT_VERTEX, fragmentShader, side: THREE.DoubleSide, ...extra }));
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      mesh.layers.set(layer);
+      this.scene.add(mesh);
+      this.mountMeshes.push(mesh);
+    };
+    add(LAYER_MAIN, MOUNT_FRAGMENT, {});
+    add(LAYER_SHADOW, PLAIN_DEPTH_FRAGMENT, { colorWrite: false });
+  }
+
+  /** Há um píxel neste ponto de um sprite, já com as inversões? */
+  private spriteHas(s: FieldSprite, x: number, y: number): boolean {
+    return (s.parts ?? [{ x: 0, y: 0, w: s.w, h: s.h, tile: s.tile }]).some((p) => {
+      let px = x - p.x;
+      let py = y - p.y;
+      if (px < 0 || py < 0 || px >= p.w || py >= p.h) return false;
+      if (s.flipX) px = p.w - 1 - px;
+      if (s.flipY) py = p.h - 1 - py;
+      const tile = (p.tile + (py >> 3) * (p.w >> 3) + (px >> 3)) & 1023;
+      return ((this.spriteBytes[tile * 32 + (py & 7) * 4 + ((px & 7) >> 1)]! >> ((px & 1) * 4)) & 15) !== 0;
+    });
+  }
+
+  /**
+   * O sprite em que a personagem vai montada: não é dela nem de ninguém, tem
+   * 32x32, e está exatamente 8 píxeis abaixo de quem leva, ou em cima de água
+   * ali ao lado, enquanto se salta para ele.
+   */
+  private findMount(field: FieldState): { s: FieldSprite; model: MountModel } | null {
+    const player = field.sprites.find((s) => s.player);
+    if (!player) return null;
+    for (const s of field.sprites) {
+      if (s.object || s.parts || s.blend || s.w !== MOUNT_SIZE || s.h !== MOUNT_SIZE) continue;
+      const dx = player.x + player.w / 2 - s.x - 16;
+      const dy = player.y + player.h + 8 - s.y - s.h;
+      if (s.order <= player.order) continue;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) > 1 && !(Math.abs(dx) + Math.abs(dy) <= 20 && this.isWater(s.x + 16, s.y + 16))) continue;
+      let key = (s.flipX ? 1 : 0) | (s.flipY ? 2 : 0);
+      for (let i = s.tile * 32; i < (s.tile + 16) * 32; i++) key = (Math.imul(key, 16777619) ^ this.spriteBytes[i & 0x7fff]!) | 0;
+      let known = this.mounts.get(key);
+      if (known === undefined) {
+        if (this.mounts.size > 24) this.forgetMounts();
+        const model = mountModel((x, y) => this.spriteHas(s, x, y));
+        known = model && { model, geometry: toMountGeometry(model) };
+        this.mounts.set(key, known);
+      }
+      if (!known) continue;
+      for (const mesh of this.mountMeshes) mesh.geometry = known.geometry;
+      this.mountUniforms.uSprite.value.set(s.tile, s.palette, (s.flipX ? 1 : 0) | (s.flipY ? 2 : 0));
+      return { s, model: known.model };
+    }
+    return null;
+  }
+
+  private forgetMounts(): void {
+    for (const m of this.mounts.values()) m?.geometry.dispose();
+    this.mounts.clear();
   }
 
   // ------------------------------------------------------ configuração
@@ -222,6 +396,9 @@ export class VoxelView {
     this.neighbours = [];
     this.focus.ready = false;
     this.culledAt.count = -1;
+    this.door = null;
+    this.forgetMounts();
+    for (const mesh of [this.doorMesh, ...this.mountMeshes]) mesh.visible = false;
     this.bus = bus;
     this.game = game;
   }
@@ -306,6 +483,7 @@ export class VoxelView {
     if (!this.selectMap(bus, game, field, key)) return 'map';
     this.refreshColours(snapshot);
     this.placeCamera(field);
+    this.followDoor(snapshot, field);
     this.fillFigures(field);
     this.followPeople(field);
     this.gloom = field.darkness;
@@ -471,6 +649,8 @@ export class VoxelView {
     this.gloom = 0;
     this.figures.geometry.instanceCount = 0;
     this.mirrored.geometry.instanceCount = 0;
+    this.door = null;
+    for (const mesh of [this.doorMesh, ...this.mountMeshes]) mesh.visible = false;
     this.focus.ready = false;
     this.moveVisit(x * 16 + 8, y * 16 + 8, true);
     return true;
@@ -599,10 +779,19 @@ export class VoxelView {
   }
 
   private fillFigures(field: FieldState): void {
-    interface Item { s: FieldSprite; x: number; z: number; ground: number; lift: number; flat: boolean }
+    interface Item { s: FieldSprite; x: number; z: number; ground: number; lift: number; flat: boolean; front?: [number, number] | undefined }
     const items: Item[] = [];
     const people = field.sprites.filter((s) => s.object);
+    const mount = this.findMount(field);
+    for (const mesh of this.mountMeshes) mesh.visible = mount !== null;
+    let water = 0;
+    if (mount) {
+      const { s } = mount;
+      water = this.heightAt(s.x + 16, s.y + 16) - 1 + s.lift;
+      this.mountUniforms.uPlace.value.set(s.x + 16 - this.focus.x, water - this.focus.y, s.y + s.h - this.focus.z);
+    }
     for (const s of field.sprites) {
+      if (s === mount?.s) continue;
       const x = s.x + s.w / 2;
       const bottom = s.y + s.h;
       let z = bottom - 5;
@@ -628,12 +817,30 @@ export class VoxelView {
         ground += table.height;
         z = Math.max(table.back + 3, Math.min(table.front - 2, z + table.height));
       }
-      items.push({ s, x, z, ground, lift, flat });
+      let front = s.object ? this.inDoorway(x, z) : undefined;
+      if (mount && s.player) {
+        // sentada no dorso, e nunca tapada por ele: no jogo está sempre à frente
+        const near = Math.max(0, 1 - Math.hypot(x - mount.s.x - 16, bottom + 8 - mount.s.y - mount.s.h) / 14);
+        if (near > 0) {
+          const { seat } = mount.model;
+          const end = mount.s.y + mount.s.h;
+          let blank = 0;
+          while (blank < s.h - 1 && !this.rowDrawn(s, s.h - 1 - blank)) blank++;
+          const row = bottom - blank;
+          const at = THREE.MathUtils.clamp(row + seat.height, end + seat.back + 4, end + seat.front - 4);
+          const height = Math.max(at - row, seat.height - 2) - blank;
+          z += (at - z) * near;
+          ground += (water - mount.s.lift + height - ground) * near;
+          front = [end + seat.front + 0.5, 0];
+        }
+      }
+      items.push({ s, x, z, ground, lift, flat, front });
     }
     const fill = (target: VoxelView['figures'], list: Item[]) => {
       const pos = target.pos.array as Float32Array;
       const rect = target.rect.array as Float32Array;
       const tile = target.tile.array as Float32Array;
+      const front = target.front.array as Float32Array;
       let n = 0;
       for (const it of list) {
         const { s } = it;
@@ -643,16 +850,22 @@ export class VoxelView {
           pos.set([it.x - this.focus.x, it.ground - this.focus.y, it.z - this.focus.z, it.lift], n * 4);
           rect.set([p.x - s.w / 2, it.flat ? s.h / 2 - p.y : s.h - p.y, p.w, p.h], n * 4);
           tile.set([p.tile, s.palette, (s.flipX ? 1 : 0) | (s.flipY ? 2 : 0), it.flat ? 1 : 0], n * 4);
+          front.set(it.front ? [it.front[0] - this.focus.z, it.front[1]] : [-1e6, 0], n * 2);
           n++;
         }
       }
       target.geometry.instanceCount = n;
-      for (const a of [target.pos, target.rect, target.tile]) a.needsUpdate = true;
+      for (const a of [target.pos, target.rect, target.tile, target.front]) a.needsUpdate = true;
     };
     // de trás para a frente, para os sprites do mesmo sítio ficarem na ordem do jogo
     items.sort((a, b) => a.z - b.z);
     fill(this.figures, items);
     fill(this.mirrored, items.filter((it) => !it.flat && (this.isWater(it.x, it.z + 14) || this.isWater(it.x, it.z + 28)) && !this.isWater(it.x, it.z)));
+  }
+
+  private rowDrawn(s: FieldSprite, y: number): boolean {
+    for (let x = 0; x < s.w; x++) if (this.spriteHas(s, x, y)) return true;
+    return false;
   }
 
   // ------------------------------------------------------------- desenho
@@ -824,6 +1037,15 @@ export class VoxelView {
     this.sceneTarget.dispose();
     this.renderer.dispose();
   }
+}
+
+function toMountGeometry(model: MountModel): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(model.position, 3));
+  g.setAttribute('aUv', new THREE.BufferAttribute(model.uv, 2));
+  g.setAttribute('aNormal', new THREE.BufferAttribute(model.normal, 3));
+  g.setIndex(new THREE.BufferAttribute(model.index, 1));
+  return g;
 }
 
 function same(a: Uint16Array, b: Uint16Array): boolean {

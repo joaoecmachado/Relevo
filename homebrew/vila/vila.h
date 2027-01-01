@@ -200,7 +200,7 @@ extern const u16 Palettes[];
 extern const struct Tileset TilesetPrimary, TilesetTown, TilesetRoute, TilesetRoom, TilesetLab, TilesetOffice;
 extern const u32 TileBytesPrimary, TileBytesTown, TileBytesRoute, TileBytesRoom, TileBytesLab, TileBytesOffice;
 extern const struct MapLayout LayoutTown, LayoutRoute, LayoutRoom, LayoutLab, LayoutOffice;
-extern const u32 ObjTiles[], ObjTileBytes, FontTiles[], FontTileBytes;
+extern const u32 DoorTiles[], ObjTiles[], ObjTileBytes, FontTiles[], FontTileBytes;
 extern const u16 ObjPalettes[], FontPalette[];
 extern const u8 TextSign[], TextFriend[], TextElder[], TextChest[], TextRoom[], TextLab[], TextBall[], TextHelp[];
 

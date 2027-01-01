@@ -137,7 +137,8 @@ test.describe('voxels', () => {
     const now = await walk(page, 'right', 27 - at.x);
     expect(now.x).toBe(27);
     await walk(page, 'up', 2);
-    await walk(page, 'up', 2);
+    // a porta abre, passa-se, a porta fecha e o mapa carrega
+    await tap(page, 'up', 3, 260);
     // a oficina, com um móvel de cada feitio
     const room = await settled(page, 3);
     expect(room.summary!.neighbours).toBe(0);
@@ -194,6 +195,88 @@ test.describe('voxels', () => {
     expect(loading[loading.length - 1]!.built).toBe(true);
     expect(seen[seen.length - 1]!.place).toBe('mapa 3');
   });
+
+  for (const variant of ['F', 'E'] as const) {
+    test(`a porta abre e a montada flutua, na disposição ${variant}`, async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+      await page.setViewportSize({ width: 480, height: 270 });
+      await openApp(page, '&view=3d');
+      await bootRom(page, VILA[variant]);
+      await expect.poll(() => showing(page), { timeout: 30_000 }).toBe(true);
+      await page.evaluate(() => window.__relevo.app.debug.emulator!.pause());
+      await runFrames(page, 30);
+      /** A porta, a montada e por onde se vê a personagem, no frame atual. */
+      const look = async () => {
+        await nextTick(page);
+        return page.evaluate(() => {
+          const view = (window.__relevo.app as unknown as { voxels: unknown }).voxels as {
+            door: { x: number; y: number; cells: unknown[] } | null;
+            doorMesh: { visible: boolean };
+            openingBytes: Uint8Array;
+            mountMeshes: { visible: boolean }[];
+            figures: { front: { array: Float32Array }; geometry: { instanceCount: number } };
+            focus: { z: number };
+          };
+          const fronts = Array.from({ length: view.figures.geometry.instanceCount }, (_, i) => [view.figures.front.array[i * 2]!, view.figures.front.array[i * 2 + 1]!] as const).filter(([z]) => z > -1e5);
+          return {
+            door: view.door && view.doorMesh.visible ? { x: view.door.x, y: view.door.y, cells: view.door.cells.length } : null,
+            hole: view.openingBytes.reduce((n, v) => n + (v ? 1 : 0), 0),
+            mount: view.mountMeshes.every((m) => m.visible),
+            through: fronts.filter(([, mask]) => mask === 1).length,
+            riding: fronts.filter(([, mask]) => mask === 0).length,
+          };
+        });
+      };
+      const steps = async (n: number) => {
+        const seen = [];
+        for (let i = 0; i < n; i++) {
+          await runFrames(page, 4);
+          seen.push(await look());
+        }
+        return seen;
+      };
+
+      await walk(page, 'up', 1);
+      await walk(page, 'right', 8);
+      expect(await walk(page, 'up', 2)).toMatchObject({ x: 27, y: 12, map: 0 });
+      expect((await look()).door).toBeNull();
+      await tap(page, 'up', 3, 1);
+      const entering = await steps(30);
+      // uma célula na disposição F, duas nas outras; abre-se aos poucos
+      const open = entering.filter((v) => v.door);
+      expect(open.length).toBeGreaterThan(8);
+      for (const v of open) expect(v.door).toEqual({ x: 27, y: 11, cells: variant === 'F' ? 1 : 2 });
+      expect(Math.max(...open.map((v) => v.hole))).toBeGreaterThan(open[0]!.hole);
+      // ao passar, a personagem vê-se só através do vão
+      expect(open.some((v) => v.through > 0)).toBe(true);
+      expect(entering[entering.length - 1]!.door).toBeNull();
+
+      // à saída a porta já está aberta, e fecha-se
+      await runFrames(page, 160);
+      await settled(page, 3);
+      await tap(page, 'down', 12, 1);
+      const leaving = await steps(70);
+      expect(leaving.some((v) => v.door && v.through > 0)).toBe(true);
+      expect(leaving[leaving.length - 1]!.door).toBeNull();
+      await settled(page, 0);
+
+      // do lado de baixo do caminho está o lago
+      await walk(page, 'down', 5);
+      expect((await look()).mount).toBe(false);
+      await tap(page, 'down', 3, 20);
+      await tap(page, 'a', 3, 70);
+      const riding = await look();
+      expect(riding.mount).toBe(true);
+      expect(riding.riding).toBe(1);
+      await walk(page, 'down', 2);
+      expect((await look()).mount).toBe(true);
+      await walk(page, 'up', 3);
+      expect((await look()).mount).toBe(false);
+      expect(errors).toEqual([]);
+    });
+  }
 
   for (const variant of ['E', 'S'] as const) {
     test(`a mesma vila na disposição ${variant}`, async ({ page }) => {
