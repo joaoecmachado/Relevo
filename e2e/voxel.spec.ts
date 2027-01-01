@@ -365,6 +365,24 @@ test.describe('voxels', () => {
     expect(await place()).toMatchObject({ map: '0.3', x: 56, z: 72 });
   });
 
+  test('visitar um mapa com o jogo a meio de um escurecer mostra-o às claras', async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 270 });
+    await openApp(page, '&view=3d');
+    await bootRom(page, VILA.F);
+    await expect.poll(() => showing(page), { timeout: 30_000 }).toBe(true);
+    await restartPaused(page);
+    const fade = () => page.evaluate(() => (window.__relevo.app as unknown as { voxels: { shared: { uFadeMul: { value: { x: number } } } } }).voxels.shared.uFadeMul.value.x);
+    // no arranque a vila clareia do preto
+    await expect.poll(async () => {
+      await runFrames(page, 1);
+      await nextTick(page);
+      return fade();
+    }, { intervals: [10] }).toBeLessThan(0.5);
+    await page.evaluate(() => (window.__relevo.app as unknown as { startVisit(s: object): unknown }).startVisit({ key: '0.0', x: 28, y: 21, label: '0.0' }));
+    await nextTick(page);
+    expect(await fade()).toBe(1);
+  });
+
   test('a luz e a água modernas ligam-se e desligam-se, sem erros gráficos', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));

@@ -647,6 +647,8 @@ export class VoxelView {
     this.setCurrent(bus, game, known && known.map.layout === map.layout && same(known.cells, cells) ? known : this.build(bus, game, map, cells));
     this.layout();
     this.gloom = 0;
+    // o jogo pode ter ficado parado a meio de um escurecer
+    this.fade({ slope: [1, 1, 1], offset: [0, 0, 0] });
     this.figures.geometry.instanceCount = 0;
     this.mirrored.geometry.instanceCount = 0;
     this.door = null;
