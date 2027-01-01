@@ -196,6 +196,8 @@ jogo fez na sessão original.
 - **Tirar o som é um botão à vista**, e não só uma barra no menu: ao lado do menu
   nos botões do ecrã, na barra de cima no computador, e a tecla `M`. Fica
   guardado e não mexe no volume escolhido; mexer no volume volta a ligar o som.
+- **A versão está à vista, por baixo do nome da app**, e diz se é a mais recente
+  (ver "Saber que há uma versão nova", na secção 9).
 - Em ecrãs pequenos a base fica por baixo do ecrã do jogo: cruzeta e L à
   esquerda, A, B e R à direita, Select e Start ao centro. Deitado, os botões
   ficam por cima das margens. Sem jogo aberto não há botões de jogo.
@@ -374,6 +376,20 @@ tiles, onde um teste confirma que a imagem é igual, pixel a pixel, à do core.
   mGBA descarregado no runner não tinha o SHA-256 registado, por isso o guião
   passou a obter o código por `git`, pelo hash do commit.
 - Alterações só a documentação (`*.md`, `docs/`) não voltam a publicar o site.
+- **Saber que há uma versão nova** (`src/pwa/update.ts`). Instalada no ecrã
+  principal, a app fica em memória dias seguidos e não volta a pedir a página.
+  Por isso pergunta ela: ao abrir, quando volta ao primeiro plano, quando a rede
+  regressa e de meia em meia hora. É um GET a `version.json`, no próprio site, sem
+  levar nada. A comparação é pela marca da build, e não pelo número, para apanhar
+  também uma publicação em que o número não mudou.
+  - Nunca atualiza sozinha: avisa uma vez durante o jogo e deixa um botão no menu
+    e na lista de jogos.
+  - A ordem do botão é instalar, guardar o jogo e só então recarregar. Se não
+    conseguir instalar ou guardar, não recarrega e diz porquê.
+  - De caminho apareceu um erro antigo: o Pages deixa o browser reutilizar a
+    página durante 10 minutos, e uma página de há minutos pede ficheiros que a
+    publicação seguinte já apagou. O service worker passou a pedir sempre a página
+    ao servidor. O teste que o mostra falha com o service worker anterior.
 - **Testes de ponta a ponta** (`e2e/`), todos contra a build de produção e só
   com a demo de primeira parte: saves (guardar, recarregar, importar,
   comparar; ROM errada; ficheiros danificados; autosave), descodificação
@@ -786,7 +802,8 @@ Sem rodeios.
   gráfica: tudo correu em WebGL por software, a 1–9 fps. Mediu-se o trabalho
   no processador (cerca de 1 ms por frame) e contaram-se as chamadas de
   desenho. Os 60 fps em telemóveis são uma expectativa, não um resultado.
-- **Firefox e Safari** (incluindo iOS). Só Chrome/Chromium.
+- **Firefox e Safari** (incluindo iOS). Só Chrome/Chromium. Inclui a atualização
+  da app instalada no ecrã principal de um iPhone.
 - **Toque num telemóvel a sério e um comando físico.** O toque foi testado
   com a emulação do Chrome e o comando com uma Gamepad API simulada.
 - **O som com ouvidos.** Um teste confirma que as amostras chegam ao browser

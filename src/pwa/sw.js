@@ -36,12 +36,21 @@ function isolated(response) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+/** O mesmo pedido, sem aceitar cópias do browser: uma página de há minutos pede ficheiros que já não existem. */
+function uncached(request) {
+  try {
+    return new Request(request, { cache: 'no-cache' });
+  } catch {
+    return request;
+  }
+}
+
 async function page(request) {
   // a página vem da rede, para as versões novas chegarem; sem rede (ou com ela muito lenta), da cópia
   const cached = caches.match('./', { cacheName: CACHE });
   try {
     const slow = new Promise((_, reject) => setTimeout(() => reject(new Error('lento')), 4000));
-    const fresh = await Promise.race([fetch(request), slow]);
+    const fresh = await Promise.race([fetch(uncached(request)), slow]);
     if (fresh.ok) return isolated(fresh);
     throw new Error(String(fresh.status));
   } catch (error) {

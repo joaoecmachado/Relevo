@@ -13,6 +13,7 @@
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'"
     />
     <meta name="referrer" content="no-referrer" />
+    <meta name="relevo-build" content="dev" />
     <meta name="theme-color" content="#0d2a26" />
     <!-- no iPhone, "Adicionar ao ecrã principal" abre a app em ecrã inteiro -->
     <meta name="mobile-web-app-capable" content="yes" />
@@ -32,13 +33,20 @@
     <div class="app" id="app" data-screen="library" data-game="none" data-view="2d">
       <section class="library" id="library">
         <header class="lib-head">
-          <h1 class="wordmark">Relevo</h1>
+          <div>
+            <h1 class="wordmark">Relevo</h1>
+            <p class="fine lib-version" id="lib-version"></p>
+          </div>
           <div class="lib-tools">
             <button type="button" class="btn btn-solid" id="btn-open" data-i18n="library.add">Adicionar jogos</button>
             <button type="button" class="btn" id="btn-settings" data-i18n="library.settings">Definições</button>
           </div>
         </header>
         <div class="lib-body">
+          <div class="update" data-update hidden>
+            <p></p>
+            <button type="button" class="btn btn-solid" data-i18n="update.apply">Atualizar</button>
+          </div>
           <section class="empty" id="empty" aria-labelledby="empty-title">
             <h2 id="empty-title" data-i18n="empty.title">Os teus jogos GBA, em 2D ou em voxels</h2>
             <p id="empty-body" data-i18n="empty.body">Adiciona ficheiros .gba ou .zip que sejam teus. Ficam guardados neste dispositivo e nunca são enviados.</p>
@@ -235,6 +243,10 @@
           <button type="button" class="btn btn-solid" id="m-close" data-i18n="action.back">Voltar</button>
         </div>
         <div class="sheet-body" id="sheet-body">
+          <div class="update" data-update hidden>
+            <p></p>
+            <button type="button" class="btn btn-solid" data-i18n="update.apply">Atualizar</button>
+          </div>
           <section data-panel="game">
             <div class="row">
               <button type="button" class="btn" id="m-library" data-i18n="action.toLibrary">Sair para os jogos</button>
@@ -411,6 +423,7 @@
               <ol class="survey-list" id="survey-list"></ol>
             </div>
             <h3>Relevo</h3>
+            <p id="about-version"></p>
             <p class="fine" id="about-line"></p>
             <p class="fine">
               <a href="./licenses/README.txt" target="_blank" rel="noopener" data-i18n="about.licenses">Licenças e código-fonte dos componentes</a>

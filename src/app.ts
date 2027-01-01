@@ -42,8 +42,10 @@ import { mapHeaderAddress, readMap } from './voxel/maps';
 import { listMaps, survey } from './voxel/survey';
 import type { SurveyResult } from './voxel/survey';
 import { VoxelView } from './voxel/view';
+import { UpdateWatch } from './pwa/update';
+import type { UpdateState } from './pwa/update';
+import { APP_VERSION } from './version';
 
-export const APP_VERSION = '0.10.0';
 const AUTOSAVE_MS = 15_000;
 const DEMO_URL = './demo/relevo-vila.gba';
 
@@ -231,6 +233,10 @@ export class App {
 
     this.installTestHooks();
     void this.library.refresh();
+    this.showUpdate('unknown');
+    const updated = this.updates.outcome();
+    if (updated) toast(t(updated === 'done' ? 'update.done' : 'update.same', { v: APP_VERSION }), { duration: 7000 });
+    this.updates.start();
     requestAnimationFrame((now) => this.tick(now));
     if (!this.webgl2) {
       // nada para preparar: sem WebGL 2 o emulador não chega a arrancar
@@ -256,7 +262,6 @@ export class App {
       // os píxeis de cada frame servem as miniaturas e as capturas em 2D
       emulator.setCapturePixels(true);
       byId('about-line').textContent = t('about.line', {
-        v: APP_VERSION,
         core: `${emulator.info.name} ${emulator.info.version}`,
       });
       return emulator;
@@ -788,12 +793,14 @@ export class App {
   }
 
   /** Grava em IndexedDB o estado e o save do cartucho da ROM aberta. */
-  async autosave(): Promise<void> {
+  /** Devolve false se havia o que guardar e não se conseguiu. */
+  async autosave(): Promise<boolean> {
     const { emulator, session } = this;
-    if (!emulator?.hasGame || !session || this.autosaveBusy) return;
+    if (!emulator?.hasGame || !session || this.autosaveBusy) return true;
     // antes do primeiro frame o core ainda não tem estado que valha a pena guardar
-    if (this.lastSerial === session.staleSerial) return;
+    if (this.lastSerial === session.staleSerial) return true;
     this.autosaveBusy = true;
+    let saved = false;
     try {
       await store.putAutosave({
         romSha256: session.romSha256,
@@ -802,6 +809,7 @@ export class App {
         state: emulator.saveState(),
         cart: emulator.getCartSave(),
       });
+      saved = true;
       if (session.game) {
         const now = Date.now();
         // só conta tempo recente: a página pode ter estado suspensa
@@ -815,6 +823,55 @@ export class App {
       console.warn('autosave falhou', error);
     } finally {
       this.autosaveBusy = false;
+    }
+    return saved;
+  }
+
+  // ------------------------------------------------------------ versão nova
+
+  private readonly updates = new UpdateWatch((state) => this.showUpdate(state));
+  /** A última versão de que já se avisou a meio de um jogo: uma vez chega. */
+  private announced = '';
+
+  private showUpdate(state: UpdateState): void {
+    const fresh = typeof state === 'object' ? state : null;
+    const line = t(state === 'current' ? 'update.current' : state === 'offline' ? 'update.offline' : 'update.version', { v: APP_VERSION });
+    byId('lib-version').textContent = line;
+    byId('about-version').textContent = line;
+    for (const box of document.querySelectorAll<HTMLElement>('[data-update]')) {
+      box.hidden = !fresh;
+      if (fresh) box.querySelector('p')!.textContent = t(fresh.version === APP_VERSION ? 'update.rebuilt' : 'update.available', { v: APP_VERSION, new: fresh.version });
+    }
+    if (fresh && fresh.build !== this.announced && this.root.dataset.screen === 'play') {
+      this.announced = fresh.build;
+      toast(t('update.inGame'), { duration: 7000 });
+    }
+  }
+
+  /** Instala a versão nova, guarda o jogo e recarrega. Se não der para guardar, não recarrega. */
+  private async applyUpdate(): Promise<void> {
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-update] button')];
+    const label = (key: 'update.apply' | 'update.applying', busy: boolean) => {
+      for (const b of buttons) {
+        b.textContent = t(key);
+        b.disabled = busy;
+      }
+    };
+    label('update.applying', true);
+    try {
+      await this.updates.install();
+      // pode haver um autosave a meio; o que conta é o que se faz depois dele
+      for (let i = 0; this.autosaveBusy && i < 100; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+      if (this.autosaveBusy || !(await this.autosave())) {
+        toast(t('update.notSaved'), { kind: 'error' });
+        return;
+      }
+      this.updates.reload();
+    } catch (error) {
+      console.warn('atualização', error);
+      toast(t('update.failed'), { kind: 'error' });
+    } finally {
+      label('update.apply', false);
     }
   }
 
@@ -1561,6 +1618,7 @@ export class App {
     on('btn-open', () => void pickFiles(romInput).then((files) => this.addFiles(files)));
     on('btn-demo', () => void this.openDemo());
     on('btn-settings', () => this.menu.open());
+    for (const b of document.querySelectorAll('[data-update] button')) b.addEventListener('click', () => void this.applyUpdate());
     on('btn-library', () => void this.leaveGame());
     on('btn-2d', () => this.setView('2d'));
     on('btn-3d', () => this.setView('3d'));
