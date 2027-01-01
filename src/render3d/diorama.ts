@@ -266,7 +266,7 @@ export class Diorama {
   private readonly underTex = dataTexture(this.underPixels, SCREEN_W, SCREEN_H);
   private readonly betweenTex = dataTexture(this.betweenPixels, SCREEN_W, SCREEN_H);
 
-  private fx: Effects = { shadows: true, ao: true, reflections: true, wind: true, fog: true, dof: true };
+  private fx: Effects = { shadows: true, ao: true, reflections: true, wind: true, fog: true, dof: true, modern: true };
   private quality: QualityLevel = 'high';
   private mode: CameraMode = 'model';
   private cssWidth = 480;

@@ -7,15 +7,16 @@ import * as THREE from 'three';
 import type { VideoSnapshot } from '../ppu/snapshot';
 import type { Daylight, Effects } from '../settings';
 import { MetatileArt } from './art';
-import { AtlasPainter, carryFade, PairAtlas, toRgba } from './atlas';
+import { AtlasPainter, carryFade, fitFade, PairAtlas, toRgba } from './atlas';
 import type { Bus } from './bus';
-import { CAVE, INDOOR, lightAt } from './daylight';
+import { CAVE, INDOOR, lightAt, modernLight } from './daylight';
 import { readField } from './field';
 import type { FieldSprite, FieldState } from './field';
 import type { GameLayout } from './games';
 import { WATER_DROP } from './geometry';
 import { borderCell, connectionOrigin, isIndoor, liveCells, readMap, romCells } from './maps';
 import type { MapInfo } from './maps';
+import { noiseTexture, TRACKS } from './meadow';
 import { buildRegion } from './region';
 import { APRON_FRAGMENT, APRON_VERTEX, BLOB_FRAGMENT, BLOB_VERTEX, FIGURE_DEPTH_FRAGMENT, FIGURE_FRAGMENT, FIGURE_VERTEX, FULLSCREEN_VERTEX, POST_FRAGMENT, SKY_FRAGMENT } from './shaders';
 import { decodePalettes, decodeTiles, MetatileTable } from './tileset';
@@ -23,10 +24,10 @@ import { BuiltMap, LAYER_MAIN, LAYER_MIRROR, LAYER_SHADOW, LAYER_WATER, Pair } f
 
 export type VoxelQuality = 'high' | 'medium' | 'low';
 
-const QUALITY: Record<VoxelQuality, { ratio: number; maxWidth: number; samples: number; shadow: number; taps: number; reflect: boolean }> = {
-  high: { ratio: 2.5, maxWidth: 2560, samples: 4, shadow: 2048, taps: 16, reflect: true },
-  medium: { ratio: 2, maxWidth: 1700, samples: 4, shadow: 1024, taps: 8, reflect: true },
-  low: { ratio: 1.25, maxWidth: 1100, samples: 0, shadow: 1024, taps: 0, reflect: false },
+const QUALITY: Record<VoxelQuality, { ratio: number; maxWidth: number; samples: number; shadow: number; taps: number; reflect: boolean; detail: number }> = {
+  high: { ratio: 2.5, maxWidth: 2560, samples: 4, shadow: 2048, taps: 16, reflect: true, detail: 1 },
+  medium: { ratio: 2, maxWidth: 1700, samples: 4, shadow: 1024, taps: 8, reflect: true, detail: 1 },
+  low: { ratio: 1.25, maxWidth: 1100, samples: 0, shadow: 1024, taps: 0, reflect: false, detail: 0 },
 };
 
 const FOV = 28;
@@ -72,7 +73,7 @@ export class VoxelView {
   private readonly fadedPalette = new Uint16Array(256);
 
   private quality: VoxelQuality = 'high';
-  private fx: Effects = { shadows: true, ao: true, reflections: true, wind: true, fog: true, dof: true };
+  private fx: Effects = { shadows: true, ao: true, reflections: true, wind: true, fog: true, dof: true, modern: true };
   private css = { w: 480, h: 320, dpr: 1 };
   private daylight: Daylight = 'day';
   private tilt = 42;
@@ -126,6 +127,13 @@ export class VoxelView {
       uPeek: { value: new THREE.Vector3() },
       uReflect: { value: 1 },
       uGloom: { value: 0 },
+      uModern: { value: 1 },
+      uDetail: { value: 1 },
+      uOrigin: { value: new THREE.Vector2() },
+      uFadeMul: { value: new THREE.Vector3(1, 1, 1) },
+      uFadeAdd: { value: new THREE.Vector3() },
+      uTracks: { value: Array.from({ length: TRACKS }, () => new THREE.Vector4()) },
+      uNoise: { value: makeNoise() },
     };
 
     this.spriteTex = new THREE.DataTexture(this.spriteBytes, 256, 128, THREE.RedIntegerFormat, THREE.UnsignedByteType);
@@ -139,7 +147,7 @@ export class VoxelView {
     const triangle = new THREE.BufferGeometry();
     triangle.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
     const flat = { glslVersion: THREE.GLSL3, vertexShader: FULLSCREEN_VERTEX, depthTest: false, depthWrite: false } as const;
-    this.sky = new THREE.RawShaderMaterial({ ...flat, fragmentShader: SKY_FRAGMENT, uniforms: { uInverse: { value: new THREE.Matrix4() }, uFogColor: this.shared.uFogColor!, uZenith: this.shared.uZenith! } });
+    this.sky = new THREE.RawShaderMaterial({ ...flat, fragmentShader: SKY_FRAGMENT, uniforms: { uInverse: { value: new THREE.Matrix4() }, uTurn: { value: 0 }, ...pick(this.shared, ['uFogColor', 'uZenith', 'uSunColor', 'uSkyColor', 'uFadeMul', 'uFadeAdd', 'uModern']) } });
     this.post = new THREE.RawShaderMaterial({
       ...flat,
       fragmentShader: POST_FRAGMENT,
@@ -149,6 +157,9 @@ export class VoxelView {
         uTexel: { value: new THREE.Vector2(1 / 480, 1 / 320) },
         uClip: { value: new THREE.Vector2(NEAR, FAR) },
         uFocus: { value: new THREE.Vector3(300, 40, 200) },
+        uBand: { value: new THREE.Vector4(0, 0, 40, 220) },
+        uRay: { value: new THREE.Vector3() },
+        uModern: this.shared.uModern!,
         uMaxBlur: { value: 0 },
         uTaps: { value: 16 },
         uVignette: { value: 0.2 },
@@ -255,6 +266,8 @@ export class VoxelView {
     this.shared.uShadowOn!.value = fx.shadows ? 1 : 0;
     this.shared.uWind!.value = fx.wind ? 1 : 0;
     this.shared.uReflect!.value = fx.reflections && preset.reflect ? 1 : 0;
+    this.shared.uModern!.value = fx.modern ? 1 : 0;
+    this.shared.uDetail!.value = preset.detail;
     this.post.uniforms.uTaps!.value = fx.dof ? preset.taps : 0;
   }
 
@@ -269,7 +282,7 @@ export class VoxelView {
     this.culledAt.count = -1;
   }
   orbit(delta: number): void {
-    this.nudge.tilt = THREE.MathUtils.clamp(this.tilt + this.nudge.tilt + delta, 16, 80) - this.tilt;
+    this.nudge.tilt = THREE.MathUtils.clamp(this.tilt + this.nudge.tilt + delta, 10, 80) - this.tilt;
   }
   zoomBy(factor: number): void {
     this.nudge.zoom = THREE.MathUtils.clamp(this.zoom * this.nudge.zoom * factor, 0.5, 2.5) / this.zoom;
@@ -294,6 +307,7 @@ export class VoxelView {
     this.refreshColours(snapshot);
     this.placeCamera(field);
     this.fillFigures(field);
+    this.followPeople(field);
     this.gloom = field.darkness;
     return field;
   }
@@ -462,6 +476,7 @@ export class VoxelView {
     live.setTiles(snapshot.vram, 1024);
     live.setPalette(snapshot.pal);
     current!.averageBorder(snapshot.pal, this.apronColor);
+    this.fade(fitFade(live.romPalette, snapshot.pal, game!.primaryPalettes * 16));
     const used = new Set(this.placed.map((p) => p.built.pair.atlas));
     for (const atlas of used) {
       if (atlas === live) continue;
@@ -475,6 +490,45 @@ export class VoxelView {
     this.spriteTex.needsUpdate = true;
     toRgba(snapshot.pal, this.spritePalette, 256, 256);
     this.spritePaletteTex.needsUpdate = true;
+  }
+
+  /** A água e o céu não têm cores do jogo: seguem à mão quando ele escurece ou clareia o ecrã. */
+  private fade({ slope, offset }: { slope: number[]; offset: number[] }): void {
+    const still = slope.every((s) => Math.abs(s - 1) < 0.08) && offset.every((o) => Math.abs(o) < 2);
+    (this.shared.uFadeMul!.value as THREE.Vector3).fromArray(still ? [1, 1, 1] : slope.map((s) => THREE.MathUtils.clamp(s, 0, 1)));
+    (this.shared.uFadeAdd!.value as THREE.Vector3).fromArray(still ? [0, 0, 0] : offset.map((o) => THREE.MathUtils.clamp(o / 31, 0, 1)));
+  }
+
+  /** Marcas na relva, em píxeis do mapa: onde estão as pessoas, e por onde o jogador passou. */
+  private tracks: { x: number; z: number; force: number }[] = [];
+  /** Linhas do chão entre as quais está toda a gente que se vê: nada aí se desfoca. */
+  private readonly band = { south: 0, north: 0, ready: false };
+
+  private followPeople(field: FieldState): void {
+    const { focus, band } = this;
+    const people = field.sprites.filter((s) => s.object).map((s) => ({ x: s.x + s.w / 2, z: s.y + s.h - 5 }));
+    people.sort((a, b) => Math.hypot(a.x - focus.x, a.z - focus.z) - Math.hypot(b.x - focus.x, b.z - focus.z));
+    // o rasto fica mais um bocado do que os pés
+    for (const t of this.tracks) t.force -= 0.022;
+    this.tracks = this.tracks.filter((t) => t.force > 0.02);
+    const hero = people[0];
+    const last = this.tracks[this.tracks.length - 1];
+    if (hero && (!last || Math.hypot(hero.x - last.x, hero.z - last.z) > 7)) this.tracks.push({ ...hero, force: 0.85 });
+    if (this.tracks.length > 4) this.tracks.shift();
+    const marks = [...people.slice(0, TRACKS - 4).map((p) => ({ ...p, force: 1 })), ...this.tracks];
+    (this.shared.uTracks!.value as THREE.Vector4[]).forEach((v, i) => {
+      const m = marks[i];
+      if (m) v.set(m.x - focus.x, m.z - focus.z, m.force, 13);
+      else v.set(0, 0, 0, 0);
+    });
+    // só quem cabe no ecrã conta para o foco
+    const near = people.filter((p) => Math.abs(p.x - focus.x) < 150 && p.z - focus.z < 80 && focus.z - p.z < 130).map((p) => p.z - focus.z);
+    const south = Math.max(0, ...near);
+    const north = Math.min(0, ...near);
+    const ease = band.ready ? 0.12 : 1;
+    band.south = Math.max(band.south + (south - band.south) * ease, south - 32);
+    band.north = Math.min(band.north + (north - band.north) * ease, north + 32);
+    band.ready = true;
   }
 
   private heightAt(px: number, pz: number): number {
@@ -578,7 +632,7 @@ export class VoxelView {
 
     const indoor = isIndoor(this.current.map.type);
     const dark = indoor || this.current.map.type === 4;
-    const tilt = THREE.MathUtils.clamp(this.tilt + this.nudge.tilt, 16, 80);
+    const tilt = THREE.MathUtils.clamp(this.tilt + this.nudge.tilt, 10, 80);
     const zoom = this.zoom * this.nudge.zoom;
     const rise = THREE.MathUtils.clamp(0.92 / Math.cos(rad(tilt)), 1, 1.45);
     shared.uRise!.value = rise;
@@ -597,7 +651,10 @@ export class VoxelView {
     this.scene.updateMatrixWorld();
     this.cull(tilt, zoom, distance);
     const clock = new Date();
-    this.paintLight(indoor ? INDOOR : dark ? CAVE : lightAt(this.daylight, clock.getHours() + clock.getMinutes() / 60));
+    const preset = indoor ? INDOOR : dark ? CAVE : lightAt(this.daylight, clock.getHours() + clock.getMinutes() / 60);
+    this.paintLight(this.fx.modern && !dark ? modernLight(preset) : preset);
+    (shared.uOrigin!.value as THREE.Vector2).set(focus.x, focus.z);
+    this.sky.uniforms.uTurn!.value = focus.x * 0.0004 + (this.fx.wind ? (shared.uTime!.value as number) * 0.0015 : 0);
     this.lightSetup(tilt);
 
     const fog = this.fx.fog && !dark;
@@ -633,6 +690,9 @@ export class VoxelView {
     const post = this.post.uniforms;
     (post.uClip!.value as THREE.Vector2).set(camera.near, camera.far);
     (post.uFocus!.value as THREE.Vector3).set(distance, distance * 0.1, distance * 0.42);
+    const [sin, cos] = [Math.sin(rad(tilt)), Math.cos(rad(tilt))];
+    (post.uRay!.value as THREE.Vector3).set(camera.position.z, -cos + sin * half, -2 * sin * half);
+    (post.uBand!.value as THREE.Vector4).set(this.visiting ? 0 : this.band.south, this.visiting ? 0 : this.band.north, 44 / zoom, 210 / zoom);
     post.uMaxBlur!.value = this.fx.dof ? this.sceneTarget.height / 150 : 0;
     renderer.setRenderTarget(null);
     this.fullscreen(this.post);
@@ -735,6 +795,21 @@ function same(a: Uint16Array, b: Uint16Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
+}
+
+function makeNoise(): THREE.DataTexture {
+  const size = 256;
+  const texture = new THREE.DataTexture(noiseTexture(size), size, size, THREE.RGBAFormat);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function pick(from: Record<string, THREE.IUniform>, names: string[]): Record<string, THREE.IUniform> {
+  return Object.fromEntries(names.map((n) => [n, from[n]!]));
 }
 
 function makeShadowTarget(size: number): THREE.WebGLRenderTarget {

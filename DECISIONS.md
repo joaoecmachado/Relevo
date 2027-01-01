@@ -679,6 +679,39 @@ a apontar (eram 169). O que faltava, por ordem de importância:
   tem a cor do caminho. Voltaram a ser uma, mas o tronco continua a faltar no
   desenho.
 
+### O que veio do superdream
+
+O [superdream](https://github.com/achimala/superdream) é um emulador para iOS que
+dá gráficos modernos a um jogo (Emerald em inglês, por agora). Tem três partes com
+licenças diferentes, e isso decidiu o que se pôde aproveitar:
+
+| Parte | Licença | Aqui |
+| --- | --- | --- |
+| Motor de imagem "Meadow" (Metal) | MIT | adaptado para GLSL em `src/voxel/meadow.ts` |
+| Batalhas, menus, animações e cenários do jogo (Swift) | PolyForm Noncommercial | não entrou: o Relevo é MIT, e misturar as duas obrigava quem o usasse às condições da outra |
+| Modelos e texturas | CC BY-NC | não entrou, pela mesma razão e pela regra de não ter arte de terceiros |
+
+- **Água**: cor pela profundidade, rede de luz no fundo, linha de espuma que sobe e
+  recua, brilhos e céu refletido. No original a distância à margem vem de uma malha
+  feita à mão; aqui calcula-se do mapa, em meias células, e vai nos vértices. A cor
+  que o jogo dá à sua água continua a pesar 30%.
+- **Luz de dois tons** (dourada ao sol, fria à sombra), menos à noite: dourar a lua
+  dava um cinzento.
+- **Céu com nuvens.** Só se vê com a câmara baixa, por isso a inclinação passou a
+  ir até 10 graus (era 18 no menu e 16 com o dedo).
+- **Relva que se dobra** à volta de quem passa. As lâminas passaram a ter quatro
+  troços por célula.
+- **Foco que segue quem está em jogo**: mede-se no chão, e não pela distância à
+  câmara, e ninguém que se veja fica desfocado.
+- **Abertura em folhas** no que tapa a personagem, em vez do rendilhado.
+- A água e o céu não usam cores do jogo, por isso escurecem e clareiam à mão quando
+  ele o faz (portas, mudanças de mapa).
+- Liga-se e desliga-se em "Luz e água modernas"; está ligado por omissão. Custa entre
+  5 e 18% a mais a desenhar, medido sem placa gráfica: serve para comparar, não
+  diz quanto dá num telemóvel.
+- Experimentou-se prender a água à grelha de píxeis do jogo, para condizer com o
+  resto. De perto a espuma e os brilhos partiam-se, e ficou a lisa.
+
 ### Porque não se usou um dos projetos que já existem
 
 Pesquisado a meio do trabalho (devia ter sido no início). Há vários:

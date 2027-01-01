@@ -11,6 +11,8 @@ export interface Effects {
   wind: boolean;
   fog: boolean;
   dof: boolean;
+  /** Luz, água e céu adaptados do Meadow, na vista em voxels. */
+  modern: boolean;
 }
 
 /** Câmara da vista 3D por perfis: baixa e atrás da personagem, ou a maqueta vista de cima. */
@@ -61,7 +63,7 @@ export function defaultSettings(): Settings {
     autoResume: true,
     autoGuess: true,
     quality: 'auto',
-    fx: { shadows: true, ao: true, reflections: true, wind: !calm, fog: true, dof: true },
+    fx: { shadows: true, ao: true, reflections: true, wind: !calm, fog: true, dof: true, modern: true },
     showFps: false,
     volume: 0.8,
     muted: false,

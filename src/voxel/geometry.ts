@@ -12,6 +12,7 @@ import { furnitureModel, splitOf } from './furniture';
 import type { FurnitureModel, Run } from './furniture';
 import { FLAT, GRASS, LEDGE, MASS, OBJECT, StampImage, SUB, WATER } from './shapes';
 import type { Shapes, Stamp } from './shapes';
+import { shoreDistance } from './meadow';
 import type { PaddedRegion } from './region';
 
 /** Partes do atlas. */
@@ -654,6 +655,7 @@ export function buildTerrain(region: PaddedRegion, shapes: Shapes, only?: (x: nu
     const v = heights[sy * W + sx]!;
     return kind[i] === WATER ? v - WATER_DROP : v;
   };
+  let shore: Float32Array | null = null;
   const isTall = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? tall[y * w + x]! : 0);
 
   // altura de cada célula plana; NaN nas que têm relevo próprio
@@ -680,7 +682,16 @@ export function buildTerrain(region: PaddedRegion, shapes: Shapes, only?: (x: nu
       const base = cellHeight(x, y);
       if (k === WATER) {
         const top = base - WATER_DROP;
-        water.quad([wx, top, wz], [wx, top, wz + CELL], [wx + CELL, top, wz + CELL], [wx + CELL, top, wz], id, PART_ALL, 0, 0, CELL, CELL, UP);
+        // a distância à margem vai em cada canto, em meios píxeis; perto dela a célula parte-se em quatro
+        shore ??= shoreDistance(w, h, (cx, cy) => (unknown[cy * w + cx] ? null : kind[cy * w + cx] === WATER));
+        const far = (i2: number, j: number) => Math.min(1, shore![(y * 2 + j) * (w * 2 + 1) + x * 2 + i2]! / 127.5);
+        const size = Math.min(far(0, 0), far(2, 0), far(0, 2), far(2, 2)) * 127.5 > 3 * CELL ? 2 : 1;
+        for (let j = 0; j < 2; j += size) {
+          for (let i2 = 0; i2 < 2; i2 += size) {
+            const [ax, az, bx, bz] = [i2 * 8, j * 8, (i2 + size) * 8, (j + size) * 8];
+            water.quad([wx + ax, top, wz + az], [wx + ax, top, wz + bz], [wx + bx, top, wz + bz], [wx + bx, top, wz + az], id, PART_ALL, ax, az, bx, bz, UP, [far(i2, j), far(i2, j + size), far(i2 + size, j + size), far(i2 + size, j)]);
+          }
+        }
         continue;
       }
       const under = k === OBJECT ? floor[i]! : -1;
@@ -693,7 +704,10 @@ export function buildTerrain(region: PaddedRegion, shapes: Shapes, only?: (x: nu
       if (k === GRASS) {
         for (const [z, v] of [[5, 0], [13, 8]] as const) {
           const hh = 11;
-          grass.quad([wx, base + hh, wz + z], [wx, base, wz + z], [wx + CELL, base, wz + z], [wx + CELL, base + hh, wz + z], id, PART_ALL, 0, v, CELL, v + 8, unit(0, 1, 0.6), 1, FLAG_BLADE);
+          // em quatro troços, para se poder dobrar só à volta de um pé; a sombra a 0 marca a raiz
+          for (let u = 0; u < CELL; u += 4) {
+            grass.quad([wx + u, base + hh, wz + z], [wx + u, base, wz + z], [wx + u + 4, base, wz + z], [wx + u + 4, base + hh, wz + z], id, PART_ALL, u, v, u + 4, v + 8, unit(0, 1, 0.6), [1, 0, 0, 1], FLAG_BLADE);
+          }
         }
       }
       const flat = plain[i] === base;

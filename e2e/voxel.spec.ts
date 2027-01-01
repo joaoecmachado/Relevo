@@ -247,4 +247,45 @@ test.describe('voxels', () => {
     await expect(page.locator('#visit-text')).toHaveText('Ficou deitado no chão. Mapa 0.3 (1 de 2)');
     expect(await place()).toMatchObject({ map: '0.3', x: 56, z: 72 });
   });
+
+  test('a luz e a água modernas ligam-se e desligam-se, sem erros gráficos', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+    await openApp(page, '&view=3d');
+    await bootRom(page, VILA.F);
+    await expect.poll(() => showing(page), { timeout: 30_000 }).toBe(true);
+    /** Cor média de um quadrado no meio da vista, com o lago à frente. */
+    const pond = async () => {
+      await page.evaluate(() => (window as any).__relevo.app.startVisit({ key: '0.0', x: 28, y: 21, label: '0.0' }));
+      await page.waitForTimeout(600);
+      const png = (await page.locator('#voxels').screenshot()).toString('base64');
+      return page.evaluate(async (data) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const canvas = new OffscreenCanvas(image.width, image.height);
+        const ctx = canvas.getContext('2d')!;
+        ctx.drawImage(image, 0, 0);
+        const d = ctx.getImageData(image.width * 0.42, image.height * 0.45, 80, 30).data;
+        const sum = [0, 0, 0];
+        for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) sum[k]! += d[i + k]!;
+        return sum.map((v) => v / (d.length / 4)) as [number, number, number];
+      }, png);
+    };
+    const set = (on: boolean) => page.evaluate((v) => {
+      const box = document.getElementById('fx-modern') as HTMLInputElement;
+      box.checked = v;
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+    }, on);
+    await expect(page.locator('#fx-modern')).toBeChecked();
+    const modern = await pond();
+    await set(false);
+    const before = await pond();
+    // as duas são azuis; a moderna puxa ao verde-água
+    for (const c of [modern, before]) expect(c[2]).toBeGreaterThan(c[0] + 30);
+    expect(modern[1] / modern[2]).toBeGreaterThan(before[1] / before[2] + 0.05);
+    await set(true);
+    expect(errors).toEqual([]);
+  });
 });

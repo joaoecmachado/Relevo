@@ -25,6 +25,7 @@ terceiros. As ROMs do repositório são os homebrews de primeira parte em
 | Componente | O que é | Licença |
 | --- | --- | --- |
 | [three.js](https://threejs.org) | motor WebGL da vista 3D | MIT |
+| [superdream](https://github.com/achimala/superdream), só o motor Meadow (`ios/Rendering/Meadow`) | água, céu, relva e foco da vista 3D, passados de Metal para GLSL e alterados em `src/voxel/meadow.ts` | MIT |
 | [Archivo](https://github.com/Omnibus-Type/Archivo), via `@fontsource-variable/archivo` | tipo de letra da interface | SIL OFL 1.1 |
 
 ## mGBA e a MPL-2.0

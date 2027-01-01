@@ -43,7 +43,7 @@ import { listMaps, survey } from './voxel/survey';
 import type { SurveyResult } from './voxel/survey';
 import { VoxelView } from './voxel/view';
 
-export const APP_VERSION = '0.9.0';
+export const APP_VERSION = '0.10.0';
 const AUTOSAVE_MS = 15_000;
 const DEMO_URL = './demo/relevo-vila.gba';
 
@@ -1503,7 +1503,7 @@ export class App {
     check('set-colors', s.colors);
     check('set-integer', s.integer);
     check('set-fps', s.showFps);
-    for (const fx of ['shadows', 'ao', 'reflections', 'wind', 'fog', 'dof'] as const) check(`fx-${fx}`, s.fx[fx]);
+    for (const fx of ['shadows', 'ao', 'reflections', 'wind', 'fog', 'modern', 'dof'] as const) check(`fx-${fx}`, s.fx[fx]);
     value('set-quality', s.quality);
     value('set-camera', s.camera);
     value('set-speed', s.speed);
@@ -1667,7 +1667,7 @@ export class App {
       byId('pad').hidden = !v;
       this.layoutStage();
     });
-    for (const fx of ['shadows', 'ao', 'reflections', 'wind', 'fog', 'dof'] as const) {
+    for (const fx of ['shadows', 'ao', 'reflections', 'wind', 'fog', 'modern', 'dof'] as const) {
       bindCheck(`fx-${fx}`, (v) => {
         this.settings.fx[fx] = v;
         this.applyEffects();

@@ -163,6 +163,19 @@ export class PairAtlas {
  * reta que leva as cores da ROM às que o jogo tem agora.
  */
 export function carryFade(romCurrent: Uint16Array, live: ArrayLike<number>, count: number, rom: Uint16Array, out: Uint16Array): void {
+  const { slope, offset } = fitFade(romCurrent, live, count);
+  for (let i = 0; i < 256; i++) {
+    let c = 0;
+    for (let k = 0; k < 3; k++) {
+      const v = ((rom[i]! >> (k * 5)) & 31) * slope[k]! + offset[k]!;
+      c |= Math.max(0, Math.min(31, Math.round(v))) << (k * 5);
+    }
+    out[i] = c;
+  }
+}
+
+/** A reta que, em cada canal, leva as cores da ROM às que o jogo tem agora. */
+export function fitFade(romCurrent: Uint16Array, live: ArrayLike<number>, count: number): { slope: number[]; offset: number[] } {
   const slope = [1, 1, 1];
   const offset = [0, 0, 0];
   for (let k = 0; k < 3; k++) {
@@ -187,12 +200,5 @@ export function carryFade(romCurrent: Uint16Array, live: ArrayLike<number>, coun
       offset[k] = (sy - slope[k]! * sx) / n;
     }
   }
-  for (let i = 0; i < 256; i++) {
-    let c = 0;
-    for (let k = 0; k < 3; k++) {
-      const v = ((rom[i]! >> (k * 5)) & 31) * slope[k]! + offset[k]!;
-      c |= Math.max(0, Math.min(31, Math.round(v))) << (k * 5);
-    }
-    out[i] = c;
-  }
+  return { slope, offset };
 }

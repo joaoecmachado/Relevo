@@ -79,6 +79,17 @@ export function lightAt(mode: Daylight, hour: number): LightPreset {
   return blend(a, b, (h - t0) / (t1 - t0));
 }
 
+/**
+ * A mesma hora com a luz de dois tons do Meadow: dourada ao sol, fria à sombra.
+ * As proporções são as dele (ver meadow.ts); a força é a de cada hora. À noite
+ * não se aplica: a lua é azul, e dourá-la dava um cinzento.
+ */
+export function modernLight(p: LightPreset): LightPreset {
+  const warm = Math.max(0, Math.min(1, (p.sunColor[0] - p.sunColor[2]) * 8));
+  const by = (c: Rgb, k: Rgb): Rgb => [c[0] * (1 + (k[0] - 1) * warm), c[1] * (1 + (k[1] - 1) * warm), c[2] * (1 + (k[2] - 1) * warm)];
+  return { ...p, sunColor: by(p.sunColor, [1.22, 1.03, 0.68]), sky: by(p.sky, [0.94, 0.99, 1.06]), bounce: by(p.bounce, [0.98, 1.06, 0.9]), fog: by(p.fog, [0.88, 0.98, 1]), zenith: by(p.zenith, [0.62, 0.78, 0.95]) };
+}
+
 /** Dentro de casa a luz é sempre a mesma, mais suave do que a da rua. */
 export const INDOOR: LightPreset = { ...DAY, sunColor: [0.62, 0.58, 0.5], sky: [0.46, 0.47, 0.5], bounce: [0.36, 0.34, 0.31], fog: [0, 0, 0], zenith: [0, 0, 0] };
 export const CAVE: LightPreset = { ...DAY, sunColor: [0.55, 0.52, 0.5], sky: [0.34, 0.36, 0.46], bounce: [0.24, 0.22, 0.24], fog: [0, 0, 0], zenith: [0, 0, 0] };

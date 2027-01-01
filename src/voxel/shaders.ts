@@ -1,5 +1,6 @@
 /** Shaders da vista em voxels (GLSL ES 3.0). */
 import { ATLAS_H, ATLAS_W } from './geometry';
+import { BEND_GRASS, GRADE, LEAFY_RIM, MEADOW_SKY, MEADOW_WATER } from './meadow';
 
 const PRECISION = /* glsl */ `
 precision highp float;
@@ -74,6 +75,7 @@ uniform vec3 uSkyColor;
 uniform vec3 uBounceColor;
 uniform vec3 uLamp;
 uniform vec3 uFogColor;
+uniform vec3 uZenith;
 uniform vec2 uFogRange;
 uniform sampler2DShadow uShadowMap;
 uniform mat4 uShadowMatrix;
@@ -81,6 +83,7 @@ uniform float uShadowOn;
 uniform float uShadowTexel;
 uniform float uTime;
 uniform vec3 cameraPosition;
+uniform float uModern; // 1 = luz, água e céu adaptados do Meadow (meadow.ts)
 uniform float uGloom; // raio de luz numa gruta às escuras, 0 = sem escuridão
 
 vec3 toLinear(vec3 c) { return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878); }
@@ -105,8 +108,15 @@ vec3 lightAt(vec3 world, vec3 n) {
   return ambient + (d > 0.0 ? uSunColor * d * sunAt(world, n) : vec3(0.0));
 }
 
+${GRADE}
 vec3 finish(vec3 color, vec3 world) {
   float far = distance(world, cameraPosition);
+  if (uModern > 0.5) {
+    // ar limpo: o que está em jogo não se vela; ao longe a cor arrefece antes da névoa
+    float away = length(world.xz) / 16.0;
+    float wash = uGloom > 0.0 ? 0.0 : 0.20 * smoothstep(14.0, 30.0, away) + 0.32 * smoothstep(34.0, 80.0, away);
+    color = mix(grade(color), mix(uFogColor, uZenith, 0.35), uFogRange.x > 1e5 ? 0.0 : wash);
+  }
   color = mix(color, uFogColor, smoothstep(uFogRange.x, uFogRange.y, far) * 0.92);
   // grutas sem luz: só se vê à volta da personagem
   if (uGloom > 0.0) color *= smoothstep(uGloom + 26.0, uGloom - 4.0, length(world.xz));
@@ -143,6 +153,7 @@ uniform float uRise;
 uniform float uWind;
 uniform float uTime;
 uniform float uWaterDrop;
+${BEND_GRASS}
 in vec3 position;
 in vec2 aUv;
 in vec4 aCell;
@@ -179,6 +190,10 @@ void main() {
   p.y = 2.0 * (ground - uWaterDrop) * uRise - p.y;
 #endif
   vec4 world = modelMatrix * vec4(p, 1.0);
+#ifndef INSTANCED
+  // só as pontas das lâminas se dobram; o pé fica onde está
+  if (aCell.w > 0.5 && shade > 0.9) world.xyz = bendGrass(world.xyz, world.y - 11.0 * uRise, 1.0);
+#endif
   vUv = aUv;
   vCell = aCell.xy;
   vWorld = world.xyz;
@@ -194,6 +209,7 @@ export const WORLD_FRAGMENT = /* glsl */ `
 ${PRECISION}
 ${LIGHT}
 ${ATLAS_SAMPLE}
+${LEAFY_RIM}
 uniform vec3 uPeek; // jogador no ecrã (píxeis) e raio
 in vec2 vUv;
 flat in vec2 vCell;
@@ -228,21 +244,24 @@ void main() {
   if (texel.a < 0.5) discard;
   vec3 n = normalize(vNormal);
   if (vFlag > 0.5) {
-    float up = 1.0 - fract(vUv.y / 128.0 + 1e-4);
-    if (up > blades(vec2(vMap.x, 0.0))) discard;
+    // nas lâminas a "sombra" é a altura: 0 na raiz, 1 na ponta
+    if (vShade > blades(vec2(vMap.x, 0.0))) discard;
   }
 #ifdef INSTANCED
 #ifndef MIRROR
   // o que tapa a personagem fica rendilhado à volta dela
   if (uPeek.z > 0.0 && vWorld.z > 9.0) {
     vec2 d = (gl_FragCoord.xy - uPeek.xy) / (uPeek.z * vec2(0.68, 1.0));
-    float keep = smoothstep(0.35, 1.0, dot(d, d));
+    if (uModern > 0.5) {
+      if (length(d) < leafyRim(vec3(vMap.x, vWorld.y, vMap.y)) * 0.92) discard;
+    }
+    float keep = uModern > 0.5 ? 1.0 : smoothstep(0.35, 1.0, dot(d, d));
     if (keep < 1.0 && bayer(ivec2(gl_FragCoord.xy) & 3) > 0.22 + 0.78 * keep) discard;
   }
 #endif
 #endif
   vec3 albedo = toLinear(texel.rgb / texel.a);
-  float shade = vFlag > 0.5 ? mix(0.62, 1.06, 1.0 - fract(vUv.y / 128.0 + 1e-4)) : vShade;
+  float shade = vFlag > 0.5 ? mix(0.62, 1.06, vShade) : vShade;
   vec3 color = albedo * lightAt(vWorld, n) * shade;
 #ifdef MIRROR
   color *= 0.8;
@@ -267,11 +286,17 @@ export const WATER_FRAGMENT = /* glsl */ `
 ${PRECISION}
 ${LIGHT}
 ${ATLAS_SAMPLE}
+${MEADOW_WATER}
 uniform float uReflect;
+uniform vec2 uOrigin;
+uniform vec3 uFadeMul;
+uniform vec3 uFadeAdd;
+uniform float uDetail; // 0 tira a rede de luz do fundo, que é o que custa mais
 in vec2 vUv;
 flat in vec2 vCell;
 in vec3 vWorld;
 in vec2 vMap;
+in float vShade;
 out vec4 outColor;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -284,6 +309,18 @@ float noise(vec2 p) {
 
 void main() {
   vec3 albedo = toLinear(atlasAt(vUv, vCell).rgb);
+  if (uModern > 0.5) {
+    vec3 V = normalize(cameraPosition - vWorld);
+    vec3 up = vec3(0.0, 1.0, 0.0);
+    float sun = sunAt(vWorld, up);
+    vec3 light = mix(uBounceColor, uSkyColor, 0.9) + uSunColor * uSunDir.y * sun + uLamp * smoothstep(120.0, 8.0, distance(vWorld, vec3(0.0, 10.0, 8.0)));
+    float shine;
+    // a distância à margem vem no vértice, em meios píxeis
+    vec3 c = meadowWater((vWorld.xz + uOrigin) / 16.0, vShade * 127.5 / 16.0, V, albedo, light, sun, uTime, uDetail, shine);
+    c = finish(c, vWorld) * uFadeMul + uFadeAdd;
+    outColor = vec4(c, uGloom > 0.0 ? 1.0 : mix(1.0, 0.84 - shine * 0.3, uReflect));
+    return;
+  }
   vec2 m = vMap;
   float t = uTime;
   float a = noise(m * 0.11 + vec2(t * 0.35, t * 0.21));
@@ -408,6 +445,12 @@ void main() {
   vec3 n = normalize(vec3(-0.1, 0.75, 0.65));
   vec3 light = mix(uBounceColor, uSkyColor, 0.85) + uLamp * smoothstep(120.0, 8.0, distance(vFeet, vec3(0.0, 0.0, 4.0))) + uSunColor * max(dot(n, uSunDir), 0.0) * (0.25 + 0.75 * sunAt(vFeet + vec3(0.0, 9.0, 4.0), vec3(0.0)));
   vec3 color = albedo * light;
+  if (uModern > 0.5) {
+    // a silhueta apanha a luz do lado do sol
+    ivec2 side = ivec2(uSunDir.x < 0.0 ? -1 : 1, 0);
+    bool edge = pixelAt(i + side).a < 0.5 || pixelAt(i + ivec2(0, -1)).a < 0.5;
+    if (edge) color += uSunColor * 0.16 * sunAt(vFeet + vec3(0.0, 9.0, 4.0), vec3(0.0)) * (0.35 + albedo);
+  }
 #ifdef MIRROR
   color *= 0.8;
 #endif
@@ -489,13 +532,27 @@ precision highp float;
 uniform mat4 uInverse;
 uniform vec3 uFogColor;
 uniform vec3 uZenith;
+uniform vec3 uSunColor;
+uniform vec3 uSkyColor;
+uniform vec3 uFadeMul;
+uniform vec3 uFadeAdd;
+uniform float uModern;
+uniform float uTurn;
 in vec2 vUv;
 out vec4 outColor;
+${MEADOW_SKY}
 vec3 toScreen(vec3 c) { return max(1.055 * pow(max(c, 0.0), vec3(0.416666667)) - 0.055, 0.0); }
 void main() {
   vec4 a = uInverse * vec4(vUv * 2.0 - 1.0, -1.0, 1.0);
   vec4 b = uInverse * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
   vec3 dir = normalize(b.xyz / b.w - a.xyz / a.w);
+  if (uModern > 0.5) {
+    vec3 bright = min(uSunColor * 0.95 + uSkyColor * 0.45, 1.0);
+    vec3 dim = uSkyColor * 1.25;
+    vec3 c = meadowSky(asin(clamp(dir.y, -1.0, 1.0)), atan(dir.x, -dir.z) + uTurn, uFogColor, uZenith, bright, dim);
+    outColor = vec4(toScreen(c) * uFadeMul + uFadeAdd, 1.0);
+    return;
+  }
   outColor = vec4(toScreen(mix(uFogColor, uZenith, smoothstep(-0.02, 0.5, dir.y))), 1.0);
 }
 `;
@@ -508,6 +565,10 @@ uniform sampler2D uDepth;
 uniform vec2 uTexel;
 uniform vec2 uClip;
 uniform vec3 uFocus; // distância, faixa nítida, transição
+// com quem está em jogo dentro da faixa: linha do chão a sul, a norte, e onde o desfoque começa e acaba
+uniform vec4 uBand;
+uniform vec3 uRay; // z da câmara, e quanto z se anda por unidade de profundidade
+uniform float uModern;
 uniform float uMaxBlur;
 uniform int uTaps;
 uniform float uVignette;
@@ -524,6 +585,13 @@ const vec2 DISK[16] = vec2[16](
 float blurAt(vec2 uv) {
   float z = texture(uDepth, uv).r * 2.0 - 1.0;
   float depth = (2.0 * uClip.x * uClip.y) / (uClip.y + uClip.x - z * (uClip.y - uClip.x));
+  if (uModern > 0.5) {
+    // mede-se no chão: uma coisa alta ao lado da personagem fica tão nítida como ela
+    float z = uRay.x + depth * (uRay.y + uRay.z * uv.y);
+    float beyond = smoothstep(uBand.z, uBand.w, uBand.y - z) * (texture(uDepth, uv).r > 0.99999 ? 0.3 : 1.0);
+    float close = smoothstep(uBand.z * 1.2, uBand.w * 0.7, z - uBand.x);
+    return max(beyond, close * 0.9) * uMaxBlur;
+  }
   return clamp((abs(depth - uFocus.x) - uFocus.y) / uFocus.z, 0.0, 1.0) * uMaxBlur;
 }
 

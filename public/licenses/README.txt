@@ -34,6 +34,11 @@ Core de emulação (core/mgba.js, core/mgba.wasm, core/mgba.worker.mjs)
 Outros componentes
 ------------------
   three.js (dentro do JavaScript da aplicação) — MIT ... three.js-MIT.txt
+  Água, céu, relva e foco da vista 3D: adaptados do motor Meadow do
+    superdream, de Anshu Chimala e contribuidores — MIT . superdream-MIT.txt
+      código-fonte original: https://github.com/achimala/superdream
+        (só a parte sob MIT, ios/Rendering/Meadow; passada de Metal para GLSL
+        e alterada pelo Relevo em src/voxel/meadow.ts)
   Tipo de letra Archivo, de Omnibus-Type — SIL OFL 1.1 . Archivo-OFL-1.1.txt
 
 Demonstração
