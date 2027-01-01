@@ -161,6 +161,40 @@ test.describe('voxels', () => {
     await expect.poll(() => showing(page)).toBe(true);
   });
 
+  test('ao passar uma porta nunca se vê o 2D, e o mapa novo constrói-se às escuras', async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 270 });
+    await openApp(page, '&view=3d');
+    await bootRom(page, VILA.F);
+    await expect.poll(() => showing(page), { timeout: 30_000 }).toBe(true);
+    await page.evaluate(() => window.__relevo.app.debug.emulator!.pause());
+    await runFrames(page, 30);
+    expect(await walk(page, 'up', 1)).toMatchObject({ x: 19, y: 14 });
+    expect(await walk(page, 'right', 8)).toMatchObject({ x: 27, y: 14 });
+    await nextTick(page);
+    const seen = await page.evaluate(async () => {
+      const { app, press, release } = window.__relevo;
+      const emulator = app.debug.emulator!;
+      const inside = app as unknown as { field: string | { mapNum: number }; voxels: { maps: Map<string, unknown> } };
+      const frames: { view: string; canvas: boolean; place: string; built: boolean }[] = [];
+      press('up');
+      for (let i = 0; i < 260; i++) {
+        emulator.runFrames(1);
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const { field } = inside;
+        const place = typeof field === 'string' ? field : `mapa ${field.mapNum}`;
+        frames.push({ view: window.__relevo.status().showing3d ? '3D' : '2D', canvas: !document.getElementById('voxels')!.hidden, place, built: inside.voxels.maps.has('0.3') });
+        if (place === 'mapa 3' && frames.filter((f) => f.place === 'mapa 3').length > 10) break;
+      }
+      release('up');
+      return frames;
+    });
+    const loading = seen.filter((f) => f.place === 'not-overworld');
+    expect(loading.length).toBeGreaterThan(15);
+    expect(seen.filter((f) => f.view === '2D' || !f.canvas)).toEqual([]);
+    expect(loading[loading.length - 1]!.built).toBe(true);
+    expect(seen[seen.length - 1]!.place).toBe('mapa 3');
+  });
+
   for (const variant of ['E', 'S'] as const) {
     test(`a mesma vila na disposição ${variant}`, async ({ page }) => {
       await openApp(page, '&view=3d');

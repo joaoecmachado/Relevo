@@ -518,6 +518,14 @@ vale isto.
   média da moldura do mapa, e a névoa fecha antes do fim.
 - **Combates, menus e título ficam em 2D.** As caixas de texto do mundo
   desenham-se nítidas por cima.
+- **Entre dois mapas não se volta ao 2D** (`curtain.ts`). Ao carregar, o jogo sai
+  da rotina do mundo durante uns quadros, com o ecrã de uma só cor. A app lia
+  isso como "não é o mundo", mostrava o original e só construía o mapa novo
+  quando o jogo já o tinha à vista: num telemóvel via-se o 2D por um instante.
+  Agora os voxels ficam dessa cor e esse tempo serve para construir o mapa que aí
+  vem e os vizinhos. Vindo do 2D, só o preto demorado conta: um clarão num
+  combate enchia o palco todo. A vila de teste passou a carregar os mapas da
+  mesma maneira.
 
 ### Móveis e tudo o que está dentro de casa (`furniture.ts`, `walls.ts`)
 

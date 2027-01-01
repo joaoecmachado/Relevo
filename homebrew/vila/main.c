@@ -59,6 +59,7 @@ static struct {
 	u8 jump; /* quadros de salto que faltam */
 	u8 fade; /* 0 = imagem inteira, 16 = preto */
 	s8 fadeStep;
+	u8 load; /* quadros de carregamento que faltam: ecrã preto e outra rotina ativa */
 	u8 warpTo, warpX, warpY;
 	u8 homeX, homeY;
 	u8 box; /* caixa de texto aberta */
@@ -520,13 +521,26 @@ static void talk(void) {
 
 /* ------------------------------------------------------------------ ciclo */
 
+/* Entre dois mapas os jogos passam uns quadros fora da rotina do mundo, às escuras. */
+#define LOAD_FRAMES 24
+static void loading(void) {
+	if (g.load == LOAD_FRAMES - 4) {
+		enter_map(g.warpTo, g.warpX, g.warpY, g.warpTo >= ROOM ? UP : DOWN);
+	}
+	apply_fade();
+	if (!--g.load) {
+		gMain.callback2 = CB2_OVERWORLD;
+		g.fadeStep = -1;
+	}
+}
+
 static void overworld(void) {
 	if (g.fadeStep) {
 		g.fade += g.fadeStep;
 		if (g.fade == 16) {
-			REG_DISPCNT = DCNT_BLANK;
-			enter_map(g.warpTo, g.warpX, g.warpY, g.warpTo >= ROOM ? UP : DOWN);
-			g.fadeStep = -1;
+			g.fadeStep = 0;
+			g.load = LOAD_FRAMES;
+			gMain.callback2 = CB2_OTHER;
 		} else if (!g.fade) {
 			g.fadeStep = 0;
 		}
@@ -591,7 +605,7 @@ int main(void) {
 		g.pressed = now & ~g.keys;
 		g.keys = now;
 		++g.total;
-		if (g.pressed & KEY_SELECT && !g.box && !g.fadeStep && !g.step) {
+		if (g.pressed & KEY_SELECT && !g.box && !g.fadeStep && !g.load && !g.step) {
 			g.help ^= 1;
 			gMain.callback2 = g.help ? CB2_OTHER : CB2_OVERWORLD;
 			clear_text();
@@ -599,7 +613,9 @@ int main(void) {
 				draw_box(TextHelp, 3, 12);
 			}
 		}
-		if (!g.help) {
+		if (g.load) {
+			loading();
+		} else if (!g.help) {
 			overworld();
 		}
 		gMain.intrCheck &= ~1;

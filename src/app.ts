@@ -35,6 +35,7 @@ import { SurveyPanel } from './ui/survey-panel';
 import type { Stop } from './ui/survey-panel';
 import { toast } from './ui/toast';
 import { Bus } from './voxel/bus';
+import { flatColor, isBlack } from './voxel/curtain';
 import { detectGame } from './voxel/games';
 import type { GameLayout } from './voxel/games';
 import type { FieldState } from './voxel/field';
@@ -119,6 +120,9 @@ export class App {
   private lastSerial = 0;
   private recognizedStreak = 0;
   private unrecognizedStreak = 0;
+  /** Entre dois mapas: a cor de que o ecrã do jogo está cheio, e há quantos frames está preto. */
+  private curtain: number | null = null;
+  private blackStreak = 0;
   private showing3d = false;
   private fast = false;
   private rewinding = false;
@@ -337,6 +341,8 @@ export class App {
     this.lastSerial = staleSerial;
     this.recognizedStreak = 0;
     this.unrecognizedStreak = 0;
+    this.blackStreak = 0;
+    this.curtain = null;
     this.frame.wholeMap = profile.settings.fullMap ?? false;
     this.root.dataset.game = 'running';
     byId('game-title').textContent = this.session.title;
@@ -1275,11 +1281,13 @@ export class App {
     const wants3d = this.settings.view === '3d' && this.has3d && session !== null && (emulator?.hasGame ?? false);
     let show = this.showing3d;
     if (!wants3d) show = false;
+    else if (this.curtain !== null) show = true;
     else if (!show && this.recognizedStreak >= 2) show = true;
     else if (show && this.unrecognizedStreak >= 2) show = false;
 
     if (show && session?.voxelGame && this.voxels) {
-      this.drawVoxels(now, fresh);
+      if (this.curtain !== null) this.drawCurtain(this.curtain);
+      else this.drawVoxels(now, fresh);
       show = this.has3d;
     } else if (show && this.diorama && emulator) {
       try {
@@ -1307,7 +1315,7 @@ export class App {
     this.show3d(show);
     this.drawStill(fresh);
     this.editor.tick(fresh);
-    this.measure(now, dt, show);
+    this.measure(now, dt, show && this.curtain === null);
     this.updateStatus();
   }
 
@@ -1379,16 +1387,42 @@ export class App {
 
   /** Lê o mundo deste frame. Falso se o ecrã não for o do mapa (menus, combates, título). */
   private readVoxelFrame(emulator: Emulator): boolean {
+    this.curtain = null;
     if (this.settings.view !== '3d' || !this.voxels || this.voxelLost) {
       this.field = '';
       return false;
     }
     try {
       this.field = this.voxels.update(emulator.snapshot);
+      if (typeof this.field === 'string') this.lowerCurtain(emulator);
+      else this.blackStreak = 0;
     } catch (error) {
       this.dropVoxels(error);
     }
     return typeof this.field !== 'string';
+  }
+
+  /**
+   * Entre dois mapas o jogo fica uns frames de uma cor só. Voltar ao 2D aí
+   * mostrava o original por um instante, à chegada: em vez disso os voxels
+   * ficam dessa cor, e aproveita-se para construir o mapa que aí vem.
+   */
+  private lowerCurtain(emulator: Emulator): void {
+    const color = flatColor(emulator.snapshot);
+    this.blackStreak = color !== null && isBlack(color) ? this.blackStreak + 1 : 0;
+    // vindo do 2D (um combate, o título) só o preto demorado serve: um clarão enchia o palco
+    if (color === null || (!this.showing3d && this.blackStreak < 3)) return;
+    this.curtain = color;
+    this.voxels!.prepare();
+  }
+
+  private drawCurtain(color: number): void {
+    this.hudCtx.clearRect(0, 0, SCREEN_W, SCREEN_H);
+    try {
+      this.voxels!.renderFlat(color);
+    } catch (error) {
+      this.dropVoxels(error);
+    }
   }
 
   private drawVoxels(now: number, fresh: boolean): void {
@@ -1406,6 +1440,7 @@ export class App {
   /** Qualquer falha dos voxels devolve o 2D original, sem interromper o jogo. */
   private dropVoxels(error: unknown): void {
     console.error('voxels desativados depois de um erro', error);
+    this.curtain = null;
     this.field = 'error';
     this.voxelLost = true;
     this.refreshButtons();

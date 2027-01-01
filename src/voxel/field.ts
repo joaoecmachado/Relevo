@@ -64,17 +64,27 @@ const s8 = (v: number) => (v << 24) >> 24;
 /** Porque é que não há mundo para mostrar (vai para o relatório). */
 export type FieldFailure = 'not-overworld' | 'map' | 'camera';
 
+/** Em que mapa o jogo está, ou que mapa está a carregar. */
+export type Place = Pick<FieldState, 'header' | 'layout' | 'mapGroup' | 'mapNum'> & { save: number; w: number; h: number };
+
+/** Null enquanto as várias cópias que o jogo tem do mapa não disserem o mesmo. */
+export function readPlace(bus: Bus, game: GameLayout): Place | null {
+  const layout = bus.u32(game.mapHeader);
+  if (!bus.inRom(layout, 0x18)) return null;
+  const w = bus.s32(layout);
+  const h = bus.s32(layout + 4);
+  if (bus.s32(game.backupLayout) !== w + 15 || bus.s32(game.backupLayout + 4) !== h + 14) return null;
+  const save = game.saveIsPointer ? bus.u32(game.save) : game.save;
+  if (!bus.inEwram(save, 8)) return null;
+  return { header: game.mapHeader, layout, mapGroup: bus.u8(save + 4), mapNum: bus.u8(save + 5), save, w, h };
+}
+
 export function readField(bus: Bus, game: GameLayout): FieldState | FieldFailure {
   // o bit baixo do endereço da rotina diz só que é código de 16 bits
   if (((bus.u32(game.mainState + 4) & ~1) >>> 0) !== game.overworld) return 'not-overworld';
-  const layout = bus.u32(game.mapHeader);
-  if (!bus.inRom(layout, 0x18)) return 'map';
-  const w = bus.s32(layout);
-  const h = bus.s32(layout + 4);
-  if (bus.s32(game.backupLayout) !== w + 15 || bus.s32(game.backupLayout + 4) !== h + 14) return 'map';
-
-  const save = game.saveIsPointer ? bus.u32(game.save) : game.save;
-  if (!bus.inEwram(save, 8)) return 'map';
+  const place = readPlace(bus, game);
+  if (!place) return 'map';
+  const { save, w, h } = place;
   const posX = bus.s16(save);
   const posY = bus.s16(save + 2);
   if (posX < -MARGIN || posY < -MARGIN || posX > w + MARGIN || posY > h + MARGIN) return 'camera';
@@ -84,11 +94,11 @@ export function readField(bus: Bus, game: GameLayout): FieldState | FieldFailure
   const camY = (posY - 7) * 16 + s8(bus.u8(game.cameraOffset + 1) + pan(game.cameraPan + 2) + 8 - bus.u8(game.cameraOffset + 3) * 8);
 
   const state: FieldState = {
-    header: game.mapHeader,
-    mapGroup: bus.u8(save + 4),
-    mapNum: bus.u8(save + 5),
+    header: place.header,
+    mapGroup: place.mapGroup,
+    mapNum: place.mapNum,
     mapType: bus.u8(game.mapHeader + 0x17),
-    layout,
+    layout: place.layout,
     camX,
     camY,
     playerX: posX,

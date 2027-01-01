@@ -10,11 +10,11 @@ import { MetatileArt } from './art';
 import { AtlasPainter, carryFade, fitFade, PairAtlas, toRgba } from './atlas';
 import type { Bus } from './bus';
 import { CAVE, INDOOR, lightAt, modernLight } from './daylight';
-import { readField } from './field';
-import type { FieldSprite, FieldState } from './field';
+import { readField, readPlace } from './field';
+import type { FieldSprite, FieldState, Place } from './field';
 import type { GameLayout } from './games';
 import { WATER_DROP } from './geometry';
-import { borderCell, connectionOrigin, isIndoor, liveCells, readMap, romCells } from './maps';
+import { borderCell, connectionOrigin, isIndoor, liveCells, mapHeaderAddress, readMap, romCells } from './maps';
 import type { MapInfo } from './maps';
 import { noiseTexture, TRACKS } from './meadow';
 import { buildRegion } from './region';
@@ -312,6 +312,41 @@ export class VoxelView {
     return field;
   }
 
+  /** As células do mapa que está a ser carregado, tal como estavam no frame anterior. */
+  private arriving: { key: string; cells: Uint16Array } | null = null;
+
+  /**
+   * Com o ecrã tapado, adianta o que aí vem: o mapa que o jogo está a carregar
+   * e os vizinhos dele, um por frame. Assim a imagem volta já em voxels.
+   */
+  prepare(): void {
+    const { bus, game } = this;
+    const place = bus && game && readPlace(bus, game);
+    if (!place) return;
+    const key = `${place.mapGroup}.${place.mapNum}`;
+    // o número do mapa e o cabeçalho não mudam no mesmo instante
+    if (bus.u32(mapHeaderAddress(bus, game, place.mapGroup, place.mapNum)) !== place.layout) return;
+    if (this.current?.map.key !== key || this.current.map.layout !== place.layout) {
+      const map = readMap(bus, game, place.header, key);
+      const cells = map && new Uint16Array(map.w * map.h);
+      if (!cells || !liveCells(bus, game, map, cells)) return;
+      // a grelha pode estar a meio: espera-se que fique igual dois frames seguidos
+      const ready = this.arriving?.key === key && same(this.arriving.cells, cells);
+      this.arriving = { key, cells };
+      if (!ready) return;
+    }
+    this.selectMap(bus, game, place, key);
+  }
+
+  /** Enche a vista de uma só cor (BGR555), enquanto o jogo também só mostra essa. */
+  renderFlat(color: number): void {
+    const { renderer } = this;
+    renderer.setRenderTarget(null);
+    renderer.setClearColor(new THREE.Color().setRGB((color & 31) / 31, ((color >> 5) & 31) / 31, ((color >> 10) & 31) / 31, THREE.SRGBColorSpace));
+    renderer.clear();
+    renderer.setClearColor(0x000000);
+  }
+
   private pairOf(bus: Bus, game: GameLayout, map: MapInfo): Pair {
     const key = `${map.primary.address}:${map.secondary.address}`;
     let pair = this.pairs.get(key);
@@ -342,7 +377,7 @@ export class VoxelView {
     return ids;
   }
 
-  private selectMap(bus: Bus, game: GameLayout, field: FieldState, key: string): boolean {
+  private selectMap(bus: Bus, game: GameLayout, field: Pick<Place, 'header' | 'layout'>, key: string): boolean {
     let built = this.current;
     if (!built || built.map.key !== key || built.map.layout !== field.layout) {
       const map = readMap(bus, game, field.header, key);
